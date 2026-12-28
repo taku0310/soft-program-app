@@ -196,6 +196,22 @@ interlock: `TON` start delay, `RS` latch, `R_TRIG` part edge, `TP` lamp pulse,
 `CTU` count. It touches only the process image, so it does not know or care
 whether `%IX0.2` arrives over EtherNet/IP, over Modbus, or from a unit test.
 
+To build your own instead of the demo, put its `.c` files in a directory, have
+one of them define `softplc_register_programs()`
+([`include/softplc/user_program.h`](include/softplc/user_program.h);
+[`examples/demo_register.c`](examples/demo_register.c) is the pattern), and
+name the directory:
+
+```sh
+cmake -S . -B build -DSOFTPLC_PROGRAM_DIR=/path/to/program
+
+# or, for the single-container image
+docker build -f docker/Dockerfile.softplc --build-context program=/path/to/program .
+```
+
+Every `*.c` directly in the directory is built in; subdirectories are not, so
+tests can live beside the program.
+
 ## Adding a protocol
 
 1. Implement `plc_adapter_vtbl_t` from

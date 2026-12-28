@@ -33,6 +33,9 @@ jobs:
           SOFTPLC_MAX_SCANS=500 \
           ./build/softplc
 
+      - name: Build a program from another directory
+        run: tests/program_dir_check.sh
+
       # The shipped example is the file operators copy, so a typo in it is a
       # broken instruction manual. --show-config fails on anything unparseable.
       - name: Check the example config file parses
