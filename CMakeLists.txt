@@ -126,8 +126,10 @@ add_executable(softplc
   src/app/softplc_status.c
   ${SOFTPLC_PROGRAM_SRC}
 )
-target_include_directories(softplc PRIVATE "${SOFTPLC_PROGRAM_DIR}")
-target_link_libraries(softplc PRIVATE ${SOFTPLC_ADAPTERS_LINK})
+# The program directory is deliberately not an include path: a program finds its
+# own headers beside its sources, and a "signal.h" or "time.h" there must not
+# shadow the system header the core includes. libm is for the program.
+target_link_libraries(softplc PRIVATE ${SOFTPLC_ADAPTERS_LINK} m)
 
 # --------------------------------------------------------------------------
 # EtherNet/IP adapter process
