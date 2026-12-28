@@ -31,11 +31,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "demo_program.h"
 #include "softplc/adapter_registry.h"
 #include "softplc/plc_config.h"
 #include "softplc/plc_log.h"
 #include "softplc/plc_runtime.h"
+#include "softplc/user_program.h"
 #include "softplc_status.h"
 
 #define MAX_ADAPTERS PLC_MAX_BINDINGS
@@ -257,9 +257,9 @@ int main(int argc, char **argv) {
 
     /* --- program -------------------------------------------------------- */
 
-    static demo_state_t demo;
-    if (plc_runtime_add_program(g_rt, "demo", demo_program, &demo) != PLC_OK) {
-        PLC_LOG_ERR("cannot register the demo program");
+    const plc_status_t reg_st = softplc_register_programs(g_rt);
+    if (reg_st != PLC_OK) {
+        PLC_LOG_ERR("cannot register the PLC program: %s", plc_strerror(reg_st));
         goto fail;
     }
 

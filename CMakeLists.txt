@@ -20,6 +20,12 @@ option(SOFTPLC_WERROR       "Treat warnings as errors" OFF)
 set(SOFTPLC_OPENER_TICK_MS 10 CACHE STRING
     "OpENer timer resolution in ms; also the Adapter's minimum RPI")
 
+# Where the PLC program comes from: every *.c directly in this directory is
+# built into `softplc`, and one of them defines softplc_register_programs()
+# (include/softplc/user_program.h).
+set(SOFTPLC_PROGRAM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/examples" CACHE PATH
+    "Directory with the PLC program's C sources")
+
 add_compile_options(
   -Wall -Wextra -Wpedantic
   -Wshadow -Wcast-qual
@@ -108,12 +114,19 @@ set(SOFTPLC_ADAPTERS_LINK
 # --------------------------------------------------------------------------
 # PLC core executable
 # --------------------------------------------------------------------------
+file(GLOB SOFTPLC_PROGRAM_SRC CONFIGURE_DEPENDS "${SOFTPLC_PROGRAM_DIR}/*.c")
+if(NOT SOFTPLC_PROGRAM_SRC)
+  message(FATAL_ERROR
+    "SOFTPLC_PROGRAM_DIR has no *.c files: '${SOFTPLC_PROGRAM_DIR}'. "
+    "Point it at the directory that holds your PLC program.")
+endif()
+
 add_executable(softplc
   src/app/softplc_main.c
   src/app/softplc_status.c
-  examples/demo_program.c
+  ${SOFTPLC_PROGRAM_SRC}
 )
-target_include_directories(softplc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/examples)
+target_include_directories(softplc PRIVATE "${SOFTPLC_PROGRAM_DIR}")
 target_link_libraries(softplc PRIVATE ${SOFTPLC_ADAPTERS_LINK})
 
 # --------------------------------------------------------------------------

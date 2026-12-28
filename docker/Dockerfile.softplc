@@ -18,6 +18,14 @@
 # packaging decision, not a memory-sharing one.  Linking the stack into the
 # core is the thing that would throw that away, and this does not do it.
 
+# The PLC program to build in. The demo unless the build names another
+# directory, which replaces this whole stage:
+#
+#     docker build -f docker/Dockerfile.softplc --build-context program=DIR .
+#
+FROM scratch AS program
+COPY examples /
+
 FROM debian:bookworm-slim AS build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -36,6 +44,7 @@ COPY third_party  ./third_party
 # Needed by cmake/EIPScanner.cmake, which patches the vendored stack at
 # configure time. Without it the configure fails, not the build.
 COPY patches      ./patches
+COPY --from=program / ./program/
 
 # Fail loudly rather than silently falling back to a stack-free backend: an
 # image built from missing submodules would come up, serve nothing, and look
@@ -55,6 +64,7 @@ RUN cmake -S . -B build \
         -DSOFTPLC_WITH_EIP_SCANNER=ON \
         -DSOFTPLC_WITH_EIPSCANNER=ON \
         -DSOFTPLC_BUILD_TESTS=ON \
+        -DSOFTPLC_PROGRAM_DIR=/src/program \
     && cmake --build build -j"$(nproc)" \
     && ctest --test-dir build --output-on-failure
 
