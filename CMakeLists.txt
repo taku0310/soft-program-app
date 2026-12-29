@@ -81,6 +81,7 @@ target_compile_definitions(softplc_core PUBLIC
 # --------------------------------------------------------------------------
 add_library(softplc_trace_reader STATIC
   src/trace/trace_reader.c
+  src/trace/json_out.c
 )
 target_include_directories(softplc_trace_reader PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/src/trace

@@ -18,6 +18,8 @@ softplc_add_test(test_scan_overrun)
 softplc_add_test(test_plc_diag)
 softplc_add_test(test_trace)
 target_link_libraries(test_trace PRIVATE softplc_trace_reader)
+softplc_add_test(test_json_out)
+target_link_libraries(test_json_out PRIVATE softplc_trace_reader)
 
 # The ladder logic itself. Needs the examples dir for the POU it exercises.
 add_executable(test_demo_program test_demo_program.c
