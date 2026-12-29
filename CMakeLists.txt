@@ -139,16 +139,27 @@ if(NOT SOFTPLC_PROGRAM_SRC)
     "Point it at the directory that holds your PLC program.")
 endif()
 
-add_executable(softplc
-  src/app/softplc_main.c
-  src/app/softplc_status.c
-  src/app/softplc_trace.c
-  ${SOFTPLC_PROGRAM_SRC}
+# Everything of `softplc` but the program. Absolute, because the tests build the
+# same executable around a program of their own.
+set(SOFTPLC_APP_SRC
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/app/softplc_main.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/app/softplc_status.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/app/softplc_trace.c
 )
+add_executable(softplc ${SOFTPLC_APP_SRC} ${SOFTPLC_PROGRAM_SRC})
 # The program directory is deliberately not an include path: a program finds its
 # own headers beside its sources, and a "signal.h" or "time.h" there must not
 # shadow the system header the core includes. libm is for the program.
 target_link_libraries(softplc PRIVATE ${SOFTPLC_ADAPTERS_LINK} m)
+
+# --------------------------------------------------------------------------
+# softplc-watch - the trace of a running PLC as JSON lines.
+#
+# Not an option of `softplc`, which ignores arguments it does not know: asking
+# an older one for this would start a second PLC.
+# --------------------------------------------------------------------------
+add_executable(softplc-watch src/app/softplc_watch.c)
+target_link_libraries(softplc-watch PRIVATE softplc_trace_reader softplc_core)
 
 # --------------------------------------------------------------------------
 # EtherNet/IP adapter process

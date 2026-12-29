@@ -15,7 +15,6 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/mman.h>
-#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -23,13 +22,10 @@
 #include "softplc/adapter_registry.h"
 #include "softplc/plc_config.h"
 #include "softplc_trace.h"
+#include "test_proc.h"
 #include "test_util.h"
 #include "trace_reader.h"
 #include "trace_writer.h"
-
-#define HANG_MS 30000
-
-extern char **environ;
 
 void plc_loopback_force_timeouts(plc_protocol_adapter_t *a, unsigned n);
 
@@ -40,71 +36,23 @@ static char g_conf[64], g_log[64], g_table[64];
 
 /* ---- running softplc ----------------------------------------------------- */
 
-static void pause_ms(int ms) {
-    const struct timespec ts = { .tv_sec = ms / 1000,
-                                 .tv_nsec = (long)(ms % 1000) * 1000000L };
-    nanosleep(&ts, NULL);
-}
-
-static void write_file(const char *path, const char *text) {
-    FILE *f = fopen(path, "w");
-    if (!f || fputs(text, f) < 0 || fclose(f) != 0) {
-        fprintf(stderr, "FATAL: cannot write %s\n", path);
-        exit(EXIT_FAILURE);
-    }
-}
-
-/* Settings of whoever runs the suite must not reach the PLC under test. */
-static void clear_settings(void) {
-    for (char **e = environ; *e;) {
-        char name[256];
-        const size_t n = strcspn(*e, "=");
-        if (strncmp(*e, "SOFTPLC_", 8) != 0 || n >= sizeof(name)) { e++; continue; }
-        memcpy(name, *e, n);
-        name[n] = '\0';
-        unsetenv(name);
-        e = environ;   /* unsetenv() moved the rest */
-    }
-}
-
 /** Start `softplc` on @p conf plus the "KEY=value" strings in @p env. */
 static pid_t start_plc(const char *conf, char *const *env) {
     char text[2048];
     snprintf(text, sizeof(text), "[core]\ninstance = %s\n%s", g_instance, conf);
     write_file(g_conf, text);
 
-    const pid_t pid = fork();
-    if (pid < 0) { perror("fork"); exit(EXIT_FAILURE); }
-    if (pid == 0) {
-        prctl(PR_SET_PDEATHSIG, SIGTERM);
-        clear_settings();
-        setenv("SOFTPLC_CONFIG", g_conf, 1);
-        for (; env && *env; ++env) putenv(*env);
-        const int fd = open(g_log, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (fd >= 0) dup2(fd, STDERR_FILENO);
-        execl(SOFTPLC_PATH, "softplc", (char *)NULL);
-        _exit(127);
+    char config[96];
+    snprintf(config, sizeof(config), "SOFTPLC_CONFIG=%s", g_conf);
+    char *full[128] = { config };
+    for (size_t n = 1; env && *env && n < sizeof(full) / sizeof(full[0]) - 1; ++env) {
+        full[n++] = *env;
     }
-    return pid;
-}
-
-/** The exit code, or -1 if it had to be killed or died of a signal. */
-static int wait_plc(pid_t pid) {
-    int status = 0;
-    for (int ms = 0; ms < HANG_MS; ms += 5) {
-        if (waitpid(pid, &status, WNOHANG) == pid) {
-            return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-        }
-        pause_ms(5);
-    }
-    kill(pid, SIGKILL);
-    waitpid(pid, &status, 0);
-    return -1;
-}
-
-static int stop_plc(pid_t pid) {
-    kill(pid, SIGTERM);
-    return wait_plc(pid);
+    char *const argv[] = { (char[]){ SOFTPLC_PATH }, NULL };
+    /* SIGTERM, so that a PLC left behind still removes its region. */
+    const process_opts_t o = { .env = full, .out_fd = -1, .err_path = g_log,
+                               .orphan_sig = SIGTERM };
+    return start_process(argv, &o);
 }
 
 static const char *plc_log_text(void) {
@@ -150,7 +98,7 @@ static const trace_info_t *info_of_run(const char *conf, char *const *env) {
     trace_reader_t *r = wait_trace(pid, &s);
     info = *trace_reader_info(r);
     trace_reader_close(r);
-    CHECK_EQ_INT(stop_plc(pid), 0);
+    CHECK_EQ_INT(stop_process(pid), 0);
     return &info;
 }
 
@@ -225,7 +173,7 @@ static void test_on_from_file(void) {
     CHECK_EQ_INT(later.stats.scans, later.scan + 1);
 
     trace_reader_close(r);
-    CHECK_EQ_INT(stop_plc(pid), 0);
+    CHECK_EQ_INT(stop_process(pid), 0);
 
     char line[256];
     snprintf(line, sizeof(line), "trace: recording to %s\n", g_shm);
@@ -336,7 +284,7 @@ static void test_region_removed(void) {
     CHECK(region_exists());
     CHECK(trace_reader_is_current(r));
 
-    CHECK_EQ_INT(stop_plc(pid), 0);
+    CHECK_EQ_INT(stop_process(pid), 0);
     CHECK(!region_exists());
     CHECK(!trace_reader_is_current(r));
     trace_reader_close(r);
@@ -349,7 +297,7 @@ static void test_trace_failure_is_not_fatal(void) {
     trace_writer_t *w = NULL;
     CHECK_EQ_INT(trace_writer_open(&w, g_instance, &info), PLC_OK);
 
-    CHECK_EQ_INT(wait_plc(start_plc(
+    CHECK_EQ_INT(wait_process(start_plc(
         "role = none\ncycle_us = 1000\nmax_scans = 5\ntrace = on\n", NULL)), 0);
     CHECK(strstr(plc_log_text(), "WARN  [softplc] trace: disabled, ") != NULL);
     CHECK(strstr(plc_log_text(), "; the PLC runs without it\n") != NULL);

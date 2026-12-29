@@ -43,6 +43,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd --system --uid 10001 --no-create-home softplc
 
 COPY --from=build /src/build/softplc /usr/local/bin/softplc
+COPY --from=build /src/build/softplc-watch /usr/local/bin/softplc-watch
 
 # The core creates the shared memory and semaphores, so it needs /dev/shm to be
 # the volume the adapter container also mounts - see docker-compose.yml.
