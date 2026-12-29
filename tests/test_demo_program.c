@@ -24,13 +24,18 @@
 #include "test_util.h"
 
 /* The engine measures dt from the wall clock, so a test that wants exact
- * timer behaviour has to let real time pass. 5 ms a scan keeps the whole file
- * well under a second while still resolving the 200 ms and 500 ms timers. */
+ * timer behaviour has to let real time pass. 5 ms a scan still resolves the
+ * 200 ms and 500 ms timers.
+ *
+ * A sleep never ends early but may end late, by more than a millisecond on a
+ * virtual machine. So N scans are at least N * SCAN_MS and no upper bound may
+ * be assumed: "not yet" is checked against the measured time, see ms_until(). */
 #define SCAN_MS 5
 
 static plc_runtime_t  *g_rt;
 static demo_state_t    g_demo;
 static plc_process_image_t *g_pi;
+static struct timespec g_scan_start;      /* just before the latest scan */
 
 static void set_inputs(PLC_BOOL start, PLC_BOOL stop_nc, PLC_BOOL part) {
     plc_pi_set_bit(g_pi, PLC_AREA_I, 0, 0, start);
@@ -46,11 +51,27 @@ static PLC_WORD count(void) { return plc_pi_get_word(g_pi, PLC_AREA_Q, 2); }
 static void scan(void) {
     struct timespec ts = { .tv_sec = 0, .tv_nsec = SCAN_MS * 1000L * 1000L };
     nanosleep(&ts, NULL);
+    clock_gettime(CLOCK_MONOTONIC, &g_scan_start);
     plc_runtime_scan_once(g_rt);
 }
 
 static void scan_for_ms(int ms) {
     for (int i = 0; i < ms / SCAN_MS; ++i) scan();
+}
+
+/** Scan until @p out reads @p want, for at least @p limit_ms before giving up.
+ *  Returns the real time since the scan before the first of these, which is
+ *  never less than what a timer started by them has accumulated. */
+static double ms_until(PLC_BOOL (*out)(void), PLC_BOOL want, int limit_ms) {
+    const struct timespec from = g_scan_start;
+    for (int i = 0; i < limit_ms / SCAN_MS; ++i) {
+        scan();
+        if (out() == want) break;
+    }
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)(now.tv_sec - from.tv_sec) * 1e3
+         + (double)(now.tv_nsec - from.tv_nsec) / 1e6;
 }
 
 static void setup(void) {
@@ -75,14 +96,8 @@ static void test_start_delay(void) {
     setup();
     set_inputs(true, true, false);
 
-    scan_for_ms(300);
-    CHECK(!motor());              /* still inside the delay */
-
-    scan_for_ms(150);
-    CHECK(!motor());              /* 450 ms: still not yet */
-
-    scan_for_ms(150);
-    CHECK(motor());               /* past 500 ms */
+    CHECK(ms_until(motor, true, 600) >= 500.0);   /* not before the delay */
+    CHECK(motor());                               /* and not much after it */
     teardown();
 }
 
@@ -113,9 +128,7 @@ static void test_stop_is_immediate_and_latched(void) {
     set_inputs(false, true, false);
     scan();
     set_inputs(true, true, false);
-    scan_for_ms(300);
-    CHECK(!motor());                  /* delay not served yet */
-    scan_for_ms(300);
+    CHECK(ms_until(motor, true, 600) >= 500.0);   /* the delay is served again */
     CHECK(motor());
     teardown();
 }
@@ -162,11 +175,8 @@ static void test_lamp_pulse(void) {
     scan();
     CHECK(lamp());
 
-    scan_for_ms(100);
-    CHECK(lamp());                    /* still inside the pulse */
-
-    scan_for_ms(150);
-    CHECK(!lamp());                   /* past 200 ms */
+    CHECK(ms_until(lamp, false, 250) >= 200.0);
+    CHECK(!lamp());
     teardown();
 }
 

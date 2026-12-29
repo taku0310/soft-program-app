@@ -72,12 +72,12 @@ static void contract_lifecycle(const plc_adapter_factory_t *f) {
  * whole input image before returning - holding until the image has been stale
  * for failsafe_timeout_us, and only then applying the configured policy.
  *
- * The window is set to 3 ms and the misses are spaced 2 ms apart so the test
- * crosses it in real time. It is a duration now, so there is no count to step
- * through: what matters is that a miss inside the window holds regardless of
- * policy, and one past it does not. */
-#define FAILSAFE_WINDOW_US 3000
-#define MISS_SPACING_US    2000
+ * The window is a duration, so the test crosses it in real time: what matters
+ * is that a miss inside the window holds regardless of policy, and one past it
+ * does not. The window is wide next to the first wait because a sleep may end
+ * late - by more than a millisecond on a virtual machine. */
+#define FAILSAFE_WINDOW_US 200000
+#define INSIDE_WINDOW_US     2000
 
 static void sleep_us_(unsigned us) {
     struct timespec ts = { .tv_sec = 0, .tv_nsec = (long)us * 1000L };
@@ -114,7 +114,7 @@ static void contract_failsafe(plc_failsafe_policy_t policy, uint8_t expect_byte)
     CHECK_EQ_INT(in[0], 0x5A);
     CHECK_EQ_INT(plc_adapter_state(a), PLC_ADAPTER_DEGRADED);
 
-    sleep_us_(MISS_SPACING_US);
+    sleep_us_(INSIDE_WINDOW_US);
     memset(in, 0xFF, sizeof(in));
     CHECK_EQ_INT(plc_adapter_exchange(a, out, sizeof(out), in, sizeof(in)),
                  PLC_ERR_TIMEOUT);
@@ -122,7 +122,7 @@ static void contract_failsafe(plc_failsafe_policy_t policy, uint8_t expect_byte)
     CHECK_EQ_INT(plc_adapter_state(a), PLC_ADAPTER_DEGRADED);
 
     /* Past the window: the configured policy decides. */
-    sleep_us_(MISS_SPACING_US);
+    sleep_us_(FAILSAFE_WINDOW_US);
     memset(in, 0xFF, sizeof(in));
     CHECK_EQ_INT(plc_adapter_exchange(a, out, sizeof(out), in, sizeof(in)),
                  PLC_ERR_TIMEOUT);
