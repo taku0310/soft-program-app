@@ -20,6 +20,8 @@
  *   SOFTPLC_MAX_SCANS         stop after N scans, 0 = forever  0
  *   SOFTPLC_EIP_*             see eip_shm_layout.h
  *   SOFTPLC_LOG_LEVEL         error | warn | info | debug      info
+ *   SOFTPLC_TRACE             on | off: record every scan      off
+ *                             in /softplc.<instance>.trace
  *
  * `role` is the setting a single-container deployment turns: it picks the
  * adapter the core binds *and*, read back through `--role`, tells the
@@ -37,6 +39,7 @@
 #include "softplc/plc_runtime.h"
 #include "softplc/user_program.h"
 #include "softplc_status.h"
+#include "softplc_trace.h"
 
 #define MAX_ADAPTERS PLC_MAX_BINDINGS
 
@@ -102,6 +105,8 @@ static void show_config(void) {
            plc_cfg_u32("SOFTPLC_CYCLE_US", 10000));
     printf("  %-32s = %s\n", "SOFTPLC_FAILSAFE",
            plc_cfg_str("SOFTPLC_FAILSAFE", "hold"));
+    printf("  %-32s = %s\n", "SOFTPLC_TRACE",
+           plc_cfg_bool("SOFTPLC_TRACE", 0) ? "on" : "off");
 }
 
 typedef struct opened_adapter {
@@ -188,6 +193,7 @@ int main(int argc, char **argv) {
     opened_adapter_t opened[MAX_ADAPTERS];
     size_t opened_count = 0;
     size_t i_offset = 0, q_offset = 0;
+    softplc_trace_t *trace = NULL;
 
     /* The role already names an adapter list.  An explicit SOFTPLC_ADAPTERS
      * still overrides it, because a deployment that genuinely wants two
@@ -263,6 +269,13 @@ int main(int argc, char **argv) {
         goto fail;
     }
 
+    /* Not before the program is registered, because the steps and conditions
+     * it defined are part of the record. And before the handlers below, which
+     * have nothing to stop until the scan runs: a signal during this set-up
+     * should end the process, not be forgotten. */
+    trace = softplc_trace_start(g_rt, instance, role, rc.cycle_us,
+                                i_offset, q_offset);
+
     struct sigaction sa = { .sa_handler = on_signal };
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT,  &sa, NULL);
@@ -276,6 +289,7 @@ int main(int argc, char **argv) {
 
     const uint64_t max_scans = plc_cfg_u32("SOFTPLC_MAX_SCANS", 0);
     const plc_status_t run_st = plc_runtime_run(g_rt, max_scans);
+    softplc_trace_stop(trace);
 
     plc_runtime_stats_t rs;
     plc_runtime_get_stats(g_rt, &rs);
@@ -305,6 +319,7 @@ int main(int argc, char **argv) {
     return (run_st == PLC_OK) ? EXIT_SUCCESS : EXIT_FAILURE;
 
 fail:
+    softplc_trace_stop(trace);
     for (size_t i = 0; i < opened_count; ++i) {
         opened[i].factory->destroy(opened[i].adapter);
     }

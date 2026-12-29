@@ -75,3 +75,17 @@ target_compile_definitions(test_status_json PRIVATE
 add_dependencies(test_status_json softplc)
 add_test(NAME test_status_json COMMAND test_status_json)
 set_tests_properties(test_status_json PROPERTIES TIMEOUT 60)
+
+# The trace as the PLC process itself starts it. The start-up code is also
+# compiled in, for the cases no configuration of the real binary reaches.
+add_executable(test_trace_runtime test_trace_runtime.c
+               ${CMAKE_SOURCE_DIR}/src/app/softplc_trace.c)
+target_link_libraries(test_trace_runtime PRIVATE
+  ${SOFTPLC_ADAPTERS_LINK} softplc_trace_reader)
+target_include_directories(test_trace_runtime PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src/app)
+target_compile_definitions(test_trace_runtime PRIVATE
+  SOFTPLC_PATH="$<TARGET_FILE:softplc>")
+add_dependencies(test_trace_runtime softplc)
+add_test(NAME test_trace_runtime COMMAND test_trace_runtime)
+set_tests_properties(test_trace_runtime PROPERTIES TIMEOUT 120)

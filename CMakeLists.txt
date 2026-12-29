@@ -141,6 +141,7 @@ endif()
 add_executable(softplc
   src/app/softplc_main.c
   src/app/softplc_status.c
+  src/app/softplc_trace.c
   ${SOFTPLC_PROGRAM_SRC}
 )
 # The program directory is deliberately not an include path: a program finds its
@@ -271,6 +272,13 @@ if(SOFTPLC_BUILD_TESTS AND SOFTPLC_WITH_EIP)
   # with them and reads only what left the interface.
   add_executable(eip_probe tools/eip_probe.c)
   target_link_libraries(eip_probe PRIVATE m)
+endif()
+
+# What recording a scan costs. Needs no protocol, so unlike the harness above
+# it does not depend on one.
+if(SOFTPLC_BUILD_TESTS)
+  add_executable(bench_trace tools/bench_trace.c)
+  target_link_libraries(bench_trace PRIVATE softplc_core)
 endif()
 
 # --------------------------------------------------------------------------

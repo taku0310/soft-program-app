@@ -307,17 +307,36 @@ plc_status_t plc_config_entry_at(size_t i, const char **key, const char **value)
 
 /* --- lookup -------------------------------------------------------------- */
 
-const char *plc_cfg_str(const char *key, const char *fallback) {
-    if (!key) return fallback;
-
+/* The precedence rule, in one place so that a value and its origin agree. */
+static plc_cfg_origin_t lookup(const char *key, const char **value) {
     char qualified[PLC_CONFIG_KEY_MAX];
-    if (qualify(qualified, sizeof(qualified), NULL, key) != PLC_OK) return fallback;
+    if (!key || qualify(qualified, sizeof(qualified), NULL, key) != PLC_OK) {
+        return PLC_CFG_DEFAULT;
+    }
 
     const char *env = getenv(qualified);
-    if (env && *env) return env;
+    if (env && *env) {
+        *value = env;
+        return PLC_CFG_ENV;
+    }
 
     const entry_t *e = find(qualified);
-    return (e && e->value[0]) ? e->value : fallback;
+    if (e && e->value[0]) {
+        *value = e->value;
+        return PLC_CFG_FILE;
+    }
+    return PLC_CFG_DEFAULT;
+}
+
+const char *plc_cfg_str(const char *key, const char *fallback) {
+    const char *value = fallback;
+    lookup(key, &value);
+    return value;
+}
+
+plc_cfg_origin_t plc_cfg_origin(const char *key) {
+    const char *value = NULL;
+    return lookup(key, &value);
 }
 
 uint32_t plc_cfg_u32(const char *key, uint32_t fallback) {

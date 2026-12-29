@@ -90,6 +90,28 @@ static void test_environment_wins(void) {
     plc_config_reset();
 }
 
+/** Where a value came from follows the same precedence as the value itself, so
+ *  an origin shown next to a value can never belong to another one. */
+static void test_origin(void) {
+    parse_ok("[core]\ninstance = from_file\nrole = adapter\nfailsafe =\n");
+    setenv("SOFTPLC_CYCLE_US", "5000", 1);
+    setenv("SOFTPLC_ROLE", "scanner", 1);
+    setenv("SOFTPLC_INSTANCE", "", 1);
+
+    CHECK_EQ_INT(plc_cfg_origin("SOFTPLC_CYCLE_US"), PLC_CFG_ENV);
+    CHECK_EQ_INT(plc_cfg_origin("SOFTPLC_ROLE"), PLC_CFG_ENV);       /* both */
+    CHECK_EQ_INT(plc_cfg_origin("SOFTPLC_INSTANCE"), PLC_CFG_FILE);  /* empty env */
+    CHECK_EQ_INT(plc_cfg_origin("SOFTPLC_MAX_SCANS"), PLC_CFG_DEFAULT);
+    CHECK_EQ_INT(plc_cfg_origin("SOFTPLC_FAILSAFE"), PLC_CFG_DEFAULT); /* empty in the file */
+
+    unsetenv("SOFTPLC_CYCLE_US");
+    unsetenv("SOFTPLC_ROLE");
+    unsetenv("SOFTPLC_INSTANCE");
+    CHECK_EQ_INT(plc_cfg_origin("role"), PLC_CFG_FILE);   /* any spelling */
+    CHECK_EQ_INT(plc_cfg_origin(NULL), PLC_CFG_DEFAULT);
+    plc_config_reset();
+}
+
 static void test_comments_and_quoting(void) {
     parse_ok(
         "# leading comment\n"
@@ -172,6 +194,7 @@ static void test_roles(void) {
 int main(void) {
     test_section_prefixing();
     test_environment_wins();
+    test_origin();
     test_comments_and_quoting();
     test_refusals();
     test_numeric_rejects_junk();
