@@ -61,15 +61,31 @@ add_library(softplc_core STATIC
   src/core/plc_diag.c
   src/ipc/spsc_ring.c
   src/ipc/shm.c
+  src/trace/trace_writer.c
 )
 target_include_directories(softplc_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/trace
 )
 target_link_libraries(softplc_core PUBLIC Threads::Threads rt)
 target_compile_definitions(softplc_core PUBLIC
   SOFTPLC_WITH_EIP=$<BOOL:${SOFTPLC_WITH_EIP}>
   SOFTPLC_WITH_EIP_SCANNER=$<BOOL:${SOFTPLC_WITH_EIP_SCANNER}>
 )
+
+# --------------------------------------------------------------------------
+# softplc_trace_reader - the other side of the scan trace.
+#
+# Kept out of softplc_core so the PLC itself cannot come to depend on reading
+# its own record. It links the core for the region's name and the configuration.
+# --------------------------------------------------------------------------
+add_library(softplc_trace_reader STATIC
+  src/trace/trace_reader.c
+)
+target_include_directories(softplc_trace_reader PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/trace
+)
+target_link_libraries(softplc_trace_reader PUBLIC softplc_core)
 
 # --------------------------------------------------------------------------
 # softplc_adapters - the pluggable protocol layer.
