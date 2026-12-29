@@ -242,7 +242,24 @@ static void test_too_many_settings(void) {
     const char *warning = strstr(plc_log_text(), "trace: 13 settings");
     CHECK(warning != NULL);
     CHECK(warning && strstr(warning + 1, "trace: 13 settings") == NULL);
+}
 
+/** softplc-watch prints what is recorded, and its output ends up in logs. */
+static void test_secret_values_are_masked(void) {
+    char *const env[] = {
+        (char[]){ "SOFTPLC_API_TOKEN=s3cret" },
+        (char[]){ "SOFTPLC_API_KEY=s3cret" },
+        (char[]){ "SOFTPLC_KEY_RATE=5" },
+        NULL
+    };
+    const trace_info_t *info = info_of_run(
+        "role = none\ntrace = on\n[mqtt]\npassword = s3cret\nuser = line\n", env);
+    /* That it is set, and where, is still worth knowing. */
+    check_setting(info, "SOFTPLC_API_TOKEN", "(hidden)", TRACE_SRC_ENV);
+    check_setting(info, "SOFTPLC_API_KEY", "(hidden)", TRACE_SRC_ENV);
+    check_setting(info, "SOFTPLC_MQTT_PASSWORD", "(hidden)", TRACE_SRC_FILE);
+    check_setting(info, "SOFTPLC_MQTT_USER", "line", TRACE_SRC_FILE);
+    check_setting(info, "SOFTPLC_KEY_RATE", "5", TRACE_SRC_ENV);
 }
 
 static void test_long_value_is_cut(void) {
@@ -274,6 +291,15 @@ static void test_devices(void) {
     CHECK(strcmp(info->devices[1], "192.0.2.11 199 148 101 8 10 20000 3 clear") == 0);
     CHECK_EQ_INT(info->output_bytes, 40);
     CHECK(info->input_bytes > 26);      /* the devices' own health comes first */
+
+    /* The split deployment names its adapters and leaves the role at none. */
+    info = info_of_run("adapters = loopback,ethernet-ip-scanner\ntrace = on\n", env);
+    CHECK_EQ_INT(info->device_count, 2);
+    CHECK(strcmp(info->devices[1], "192.0.2.11 199 148 101 8 10 20000 3 clear") == 0);
+
+    /* And a list can leave the scanner out, whatever the role says. */
+    info = info_of_run("role = scanner\nadapters = loopback\ntrace = on\n", env);
+    CHECK_EQ_INT(info->device_count, 0);
 }
 #endif
 
@@ -485,6 +511,7 @@ int main(void) {
     test_settings_origin();
     test_settings_replaced_by_default();
     test_too_many_settings();
+    test_secret_values_are_masked();
     test_long_value_is_cut();
 #if SOFTPLC_WITH_EIP_SCANNER
     test_devices();

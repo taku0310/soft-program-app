@@ -243,6 +243,9 @@ The instance defaults to `SOFTPLC_INSTANCE`, then to `default`.
 * The scan times and overrun count in it do not include the cost of recording.
 * `%I` is recorded as it is when the scan ends, so a program that writes to
   `%I` changes what is recorded.
+* The settings include every `SOFTPLC_*` one. Where the name looks like that of a
+  secret (`TOKEN`, `PASSWORD`, `SECRET`, a final `KEY` and so on) the value is
+  recorded as `(hidden)`; do not rely on it for a secret under another name.
 * A PLC that stops scanning is reported as `stalled`, and no `state` is written
   for it.
 * `--once` exits with 0 if it wrote a state, 4 if there is no trace or no live

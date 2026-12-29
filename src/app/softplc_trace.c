@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -92,6 +93,29 @@ static const char *log_level_word(void) {
     return "info";
 }
 
+static int ends_with(const char *s, const char *end) {
+    const size_t n = strlen(s), m = strlen(end);
+    return n >= m && strcasecmp(s + n - m, end) == 0;
+}
+
+/** Judged by the name, which is all there is to go by. */
+static int looks_secret(const char *key) {
+    static const char *const words[] = {
+        "TOKEN", "PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "CREDENTIAL"
+    };
+    for (size_t k = 0; k < sizeof(words) / sizeof(words[0]); ++k) {
+        if (strcasestr(key, words[k])) return 1;
+    }
+    return ends_with(key, "KEY") || ends_with(key, "_PASS");
+}
+
+/** Record a setting that is not the core's. The region is private, but what
+ *  softplc-watch prints from it is not, and ends up in logs. */
+static void add_other(settings_t *s, const char *key, const char *value,
+                      plc_cfg_origin_t origin) {
+    add(s, key, looks_secret(key) ? "(hidden)" : value, origin);
+}
+
 static void collect_settings(trace_info_t *info, const char *instance,
                              const char *role, uint32_t cycle_us) {
     settings_t s = { .info = info };
@@ -114,20 +138,20 @@ static void collect_settings(trace_info_t *info, const char *instance,
     add(&s, "SOFTPLC_TRACE", "on", plc_cfg_origin("SOFTPLC_TRACE"));
 
     /* The others belong to an adapter, a stack or the program, and only they
-     * know what is valid, so these go in as written. An empty one counts as
+     * know what is valid, so these go in as written, secrets aside. An empty one counts as
      * not set, as it does everywhere else. */
     for (size_t i = 0; i < plc_config_count(); ++i) {
         const char *key = NULL;
         plc_config_entry_at(i, &key, NULL);
         const plc_cfg_origin_t origin = plc_cfg_origin(key);
-        if (origin != PLC_CFG_DEFAULT) add(&s, key, plc_cfg_str(key, ""), origin);
+        if (origin != PLC_CFG_DEFAULT) add_other(&s, key, plc_cfg_str(key, ""), origin);
     }
     for (char *const *e = environ; e && *e; ++e) {
         const char *eq = strchr(*e, '=');
         if (!eq || !eq[1] || strncmp(*e, "SOFTPLC_", 8) != 0) continue;
         char key[sizeof(info->settings[0].key)];
         snprintf(key, sizeof(key), "%.*s", (int)(eq - *e), *e);
-        add(&s, key, eq + 1, PLC_CFG_ENV);
+        add_other(&s, key, eq + 1, PLC_CFG_ENV);
     }
 
     if (s.dropped) {
@@ -141,13 +165,23 @@ static void collect_settings(trace_info_t *info, const char *instance,
 #if SOFTPLC_WITH_EIP_SCANNER
 static_assert(TRACE_DEVICES >= EIP_SCANNER_MAX_DEVICES, "every device has a row");
 
+/** Asked of what is bound, not of the role: SOFTPLC_ADAPTERS can bring the
+ *  scanner in with no role set, or leave it out whatever the role. */
+static int scanner_is_bound(const plc_runtime_t *rt) {
+    for (size_t k = 0; k < plc_runtime_binding_count(rt); ++k) {
+        const plc_io_binding_t *b = plc_runtime_binding_at(rt, k);
+        if (strcmp(b->caps.protocol, "ethernet-ip-scanner") == 0) return 1;
+    }
+    return 0;
+}
+
 static void collect_devices(trace_info_t *info) {
     eip_scanner_config_t table;
     char err[160];
     const char *path = plc_cfg_str("SOFTPLC_SCANNER_DEVICES",
                                    "/etc/softplc/scanner-devices.conf");
     if (eip_scanner_config_load(&table, path, err, sizeof(err)) != PLC_OK) {
-        /* Possible with an adapter list that leaves the scanner out. */
+        /* The adapter has read it, so it has changed or gone since. */
         PLC_LOG_WARN("trace: device table %s is not recorded: %s", path, err);
         return;
     }
@@ -207,7 +241,7 @@ static plc_status_t open_trace(softplc_trace_t *t, const char *instance,
     info->defs         = plc_runtime_diag(t->rt)->defs;
     collect_settings(info, instance, role, cycle_us);
 #if SOFTPLC_WITH_EIP_SCANNER
-    if (strcmp(role, "scanner") == 0) collect_devices(info);
+    if (scanner_is_bound(t->rt)) collect_devices(info);
 #endif
 
     const plc_status_t st = trace_writer_open(&t->writer, instance, info);
