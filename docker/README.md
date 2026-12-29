@@ -136,7 +136,12 @@ docker compose -f docker/docker-compose.single.yml exec softplc softplc-watch --
 
 The region is `0600`, so the reader must run as the core's user, which `exec`
 does. In the split deployment the shared `/dev/shm` is 16 MiB: enough for one
-trace. It does not outlive the container.
+trace.
+
+Only a clean stop of the core removes the region. A killed core leaves it
+behind, and in the split deployment it is on the shared volume, so it can
+outlive the container. The next start with the trace on replaces it; with the
+trace off it stays, and `softplc-watch` reports it as `stalled`.
 
 ## Restart behaviour (split deployment)
 

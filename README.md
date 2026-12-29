@@ -230,14 +230,16 @@ line:
 ```sh
 SOFTPLC_TRACE=on SOFTPLC_INSTANCE=line1 ./build/softplc &
 ./build/softplc-watch line1           # every 100 ms, until interrupted
-./build/softplc-watch --once line1    # what there is now, then exit
+./build/softplc-watch --once line1    # hello, the stops, one state; then exit
 ```
 
 The instance defaults to `SOFTPLC_INSTANCE`, then to `default`.
 
 * Run it as the user the core runs as: the region is created `0600`. In the
   containers, `docker exec <core container> softplc-watch` does that.
-* The record is gone after a restart.
+* A clean stop of the PLC removes the record. A killed PLC leaves it behind:
+  the next start with the trace on replaces it; with the trace off it stays,
+  and is reported as `stalled`.
 * The scan times and overrun count in it do not include the cost of recording.
 * A PLC that stops scanning is reported as `stalled`, and no `state` is written
   for it.
@@ -255,12 +257,13 @@ file:
 ```c
 #include "softplc/user_program.h"
 
-enum { STEP_WAIT = 1 };
+enum { STEP_WAIT = 1, STEP_DONE = 2 };
 enum { COND_SENSOR = 1 };
 enum { CAUSE_TIMEOUT = 1 };
 
 typedef struct {
     plc_diag_t *diag;
+    uint16_t    step;
     PLC_TIME    in_step;
 } state_t;
 
@@ -268,22 +271,35 @@ static void program(plc_pou_ctx_t *ctx) {
     state_t *st = ctx->user;
     const PLC_BOOL sensor = plc_pi_get_bit(ctx->pi, PLC_AREA_I, 0, 0);
 
-    if (st->in_step <= PLC_TIME_S(5)) st->in_step += ctx->dt;   /* holds */
-    const PLC_BOOL timed_out = st->in_step > PLC_TIME_S(5);
+    PLC_BOOL timed_out = st->step == STEP_WAIT && st->in_step > PLC_TIME_S(5);
+    if (!timed_out) {                  /* a timeout holds until a restart */
+        st->in_step += ctx->dt;
+        if (st->step == STEP_WAIT && sensor) {
+            st->step = STEP_DONE;
+            st->in_step = 0;
+        }
+        timed_out = st->step == STEP_WAIT && st->in_step > PLC_TIME_S(5);
+    }
 
     plc_diag_begin(st->diag, timed_out ? PLC_DIAG_STOPPED : PLC_DIAG_RUNNING,
-                   STEP_WAIT, st->in_step);
-    plc_diag_cond(st->diag, COND_SENSOR, PLC_DIAG_ADVANCE, 0, sensor,
-                  sensor ? "ON" : "OFF");
+                   st->step, st->in_step);
+    if (st->step == STEP_WAIT) {
+        plc_diag_cond(st->diag, COND_SENSOR, PLC_DIAG_ADVANCE, 0, sensor,
+                      sensor ? "ON" : "OFF");
+    }
     if (timed_out) plc_diag_cause(st->diag, CAUSE_TIMEOUT);
 }
 
 plc_status_t softplc_register_programs(plc_runtime_t *rt) {
     static state_t st;
     st.diag = plc_runtime_diag(rt);
+    st.step = STEP_WAIT;
 
     plc_status_t r = plc_diag_define_step(st.diag, STEP_WAIT,
                                           "wait for sensor", PLC_TIME_S(5));
+    if (r == PLC_OK) {
+        r = plc_diag_define_step(st.diag, STEP_DONE, "done", 0);
+    }
     if (r == PLC_OK) {
         r = plc_diag_define_cond(st.diag, COND_SENSOR, "sensor", "ON");
     }

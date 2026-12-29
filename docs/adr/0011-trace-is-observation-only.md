@@ -36,11 +36,14 @@ links no adapter or stack, and `softplc` stays the command that is the PLC.
 `plc_shm_create()` takes a held lock to mean that a PLC of that name is
 running. A reader that locked the region, even briefly, could keep the PLC from
 starting. So a reader cannot stop the writer, and has to detect for itself that
-a slot it copied was being overwritten (each slot carries a sequence number),
-that the region has been replaced, and that the scans have stopped.
+what it copied was being overwritten (the state, stop and event slots carry a
+sequence number; scan times are checked against the bounds of their ring), that
+the region has been replaced, and that the scans have stopped.
 
-**The record does not survive a restart.** It lives in `/dev/shm`; a new start
-replaces it. Keeping history is the business of whatever reads it.
+**The record is not kept.** It lives in `/dev/shm`, and a clean stop removes
+it. A killed core leaves it behind until the next start with the trace on
+replaces it; with the trace off it stays, and the watcher reports it as
+`stalled`. Keeping history is the business of whatever reads it.
 
 The region is created `0600`, so only the core's user (and root with the right
 to bypass that) can read it. It takes about 6 MB. Recording costs time on the

@@ -118,9 +118,10 @@ the last 32 stops, and what was fixed at start-up: the settings in force, the
 device table and the names the program registered.
 
 The data goes one way. The core never waits for a reader and reads nothing
-back. Each slot carries a sequence number, so a reader can tell that what it
-copied was being overwritten, and a slow one only loses old records. The work
-is done on the scan thread, inside the cycle, but is not counted in the scan
+back. The state, stop and event slots carry a sequence number, and the scan
+times are guarded by the bounds of their ring, so a reader can tell that what
+it copied was being overwritten, and a slow one only loses old records. The
+work is done on the scan thread, inside the cycle, but is not counted in the scan
 times of the runtime statistics.
 
 See [ADR 0011](adr/0011-trace-is-observation-only.md).
