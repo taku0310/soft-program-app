@@ -58,6 +58,7 @@ add_library(softplc_core STATIC
   src/core/protocol_adapter.c
   src/core/adapter_registry.c
   src/core/plc_runtime.c
+  src/core/plc_diag.c
   src/ipc/spsc_ring.c
   src/ipc/shm.c
 )

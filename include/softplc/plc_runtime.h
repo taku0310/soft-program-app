@@ -18,6 +18,7 @@
 #ifndef SOFTPLC_PLC_RUNTIME_H
 #define SOFTPLC_PLC_RUNTIME_H
 
+#include "softplc/plc_diag.h"
 #include "softplc/process_image.h"
 #include "softplc/protocol_adapter.h"
 
@@ -86,6 +87,10 @@ void           plc_runtime_destroy(plc_runtime_t *rt);
 
 /** The image; valid for the runtime's lifetime. */
 plc_process_image_t *plc_runtime_image(plc_runtime_t *rt);
+
+/** The diagnostics a program reports into; valid for the runtime's lifetime
+ *  and usable whether or not anything records it.  NULL only if @p rt is. */
+plc_diag_t *plc_runtime_diag(plc_runtime_t *rt);
 
 /**
  * @brief Wire an opened adapter into the image.

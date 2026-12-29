@@ -19,6 +19,7 @@ typedef struct plc_program {
 struct plc_runtime {
     plc_runtime_config_t cfg;
     plc_process_image_t  pi;
+    plc_diag_t           diag;
 
     plc_io_binding_t bindings[PLC_MAX_BINDINGS];
     size_t           binding_count;
@@ -90,6 +91,10 @@ void plc_runtime_destroy(plc_runtime_t *rt) {
 
 plc_process_image_t *plc_runtime_image(plc_runtime_t *rt) {
     return rt ? &rt->pi : NULL;
+}
+
+plc_diag_t *plc_runtime_diag(plc_runtime_t *rt) {
+    return rt ? &rt->diag : NULL;
 }
 
 plc_status_t plc_runtime_bind_adapter(plc_runtime_t *rt,
