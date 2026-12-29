@@ -8,7 +8,8 @@
  * INSTANCE defaults to SOFTPLC_INSTANCE (environment or config file), then to
  * "default". The PLC records only with `[core] trace = on`.
  *
- * Output, one object per line (see json_out.h):
+ * Output, one object per line (json_out.h also says what a consumer has to
+ * know):
  *
  *   hello     the PLC it is connected to: names, settings, sizes
  *   stop      each recorded stop, oldest first

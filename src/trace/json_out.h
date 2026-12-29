@@ -11,6 +11,17 @@
  *
  * Each bool function writes one line and flushes it, and returns false if the
  * stream is in error.
+ *
+ * What a consumer of the lines has to know:
+ *  - Before event 1 the image is all zero, the step 0 and the state "none".
+ *    Where events were lost, go by each later event's "before".
+ *  - A "state" or "stop" line can be newer than the "events" written so far,
+ *    as they are read one after another: apply events by scan number, not by
+ *    line order.
+ *  - Skip line types and event kinds you do not know.
+ *  - In "settings", the core's own are the values in force. Any other is as
+ *    written, with its origin, so a bad value does not show as one; those left
+ *    at their default are absent.
  */
 #ifndef SOFTPLC_JSON_OUT_H
 #define SOFTPLC_JSON_OUT_H

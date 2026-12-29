@@ -6,7 +6,8 @@
  * One writer, the PLC's scan thread, and any number of readers that map the
  * region read-only. The writer never waits and never learns whether anyone is
  * reading, so a reader has to notice for itself that what it copied was being
- * overwritten: every slot carries a number that says so.
+ * overwritten: every state and event slot carries a number that says so, and
+ * the scan times are guarded by the bounds of their ring.
  *
  * Everything written after start-up is held in _Atomic words and copied with
  * relaxed loads and stores. A plain memcpy would be a data race even though

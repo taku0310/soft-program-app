@@ -272,7 +272,9 @@ int main(int argc, char **argv) {
     /* Not before the program is registered, because the steps and conditions
      * it defined are part of the record. And before the handlers below, which
      * have nothing to stop until the scan runs: a signal during this set-up
-     * should end the process, not be forgotten. */
+     * should end the process, not be forgotten. One between these two leaves
+     * the region's name behind; the next start with the trace on replaces
+     * it. */
     trace = softplc_trace_start(g_rt, instance, role, rc.cycle_us,
                                 i_offset, q_offset);
 

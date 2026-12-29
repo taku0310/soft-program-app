@@ -241,6 +241,8 @@ The instance defaults to `SOFTPLC_INSTANCE`, then to `default`.
   the next start with the trace on replaces it; with the trace off it stays,
   and is reported as `stalled`.
 * The scan times and overrun count in it do not include the cost of recording.
+* `%I` is recorded as it is when the scan ends, so a program that writes to
+  `%I` changes what is recorded.
 * A PLC that stops scanning is reported as `stalled`, and no `state` is written
   for it.
 * `--once` exits with 0 if it wrote a state, 4 if there is no trace or no live
