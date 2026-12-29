@@ -117,10 +117,26 @@ one host or one pod:
 /softplc.<instance>.eip        shared memory
 /softplc.<instance>.eip.req    core -> adapter doorbell
 /softplc.<instance>.eip.rsp    adapter -> core doorbell
+/softplc.<instance>.trace      scan record, core only; only with trace = on
 ```
 
 Both containers must be given the **same** `SOFTPLC_INSTANCE`, or each will
 wait for a peer that is not there.
+
+## The scan record
+
+With `[core] trace = on` (`SOFTPLC_TRACE=on` on the core's service) the core
+records every scan in about 6 MB of `/dev/shm`. `softplc-watch` is in both
+images that carry the core, and reads it from inside that container:
+
+```sh
+docker compose -f docker/docker-compose.yml exec plc-core softplc-watch --once
+docker compose -f docker/docker-compose.single.yml exec softplc softplc-watch --once
+```
+
+The region is `0600`, so the reader must run as the core's user, which `exec`
+does. In the split deployment the shared `/dev/shm` is 16 MiB: enough for one
+trace. It does not outlive the container.
 
 ## Restart behaviour (split deployment)
 

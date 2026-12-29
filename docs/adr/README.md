@@ -15,3 +15,4 @@ and — as importantly — what each one rules out.
 | [0008](0008-scanner-aggregates-devices.md) | The Scanner aggregates its devices into one adapter | accepted |
 | [0009](0009-timeout-threshold-from-measurement.md) | The failsafe trigger: measured, and changed from a count to a duration | accepted |
 | [0010](0010-single-container-role-switch.md) | One container, one role, switched by configuration | accepted |
+| [0011](0011-trace-is-observation-only.md) | The scan trace is for observation only, off by default | accepted |

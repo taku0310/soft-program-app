@@ -7,6 +7,10 @@
  * after the adapters are bound and before the first scan, and whichever
  * directory SOFTPLC_PROGRAM_DIR named at build time defines it.
  * examples/demo_register.c is the default and the pattern to copy.
+ *
+ * To record which step the program is in, what it waits for and why it
+ * stopped, see softplc/plc_diag.h: register the names here, on
+ * plc_runtime_diag(rt), and report from the program each scan.
  */
 #ifndef SOFTPLC_USER_PROGRAM_H
 #define SOFTPLC_USER_PROGRAM_H

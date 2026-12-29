@@ -15,6 +15,10 @@
  * fails and never feeds back into control.  An id that was not registered is
  * recorded as it is.
  *
+ * The instance has room for one report per scan, so only one program should
+ * report: a second plc_diag_begin() in a scan discards the conditions and
+ * causes of the first.
+ *
  * Text is never truncated at registration: a NULL or over-long string is
  * refused with ::PLC_ERR_INVAL.  The *_MAX sizes are bytes including the NUL.
  */
