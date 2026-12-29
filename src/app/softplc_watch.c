@@ -16,8 +16,9 @@
  *             overwritten just before the first one
  *   state     the latest scan
  *   waiting   not_found: there is no trace; it keeps looking
- *   stalled   no_scan: the trace is there but no scan has been added for 1 s
- *             or 10 cycles, whichever is longer
+ *   stalled   no_scan: the trace is there but its last scan ended more than
+ *             1 s or 10 cycles ago, whichever is longer; or there has been
+ *             none for that long
  *   error     incompatible: the trace is of another version
  *             io: it cannot be read, e.g. it belongs to another user;
  *             standard error says why
@@ -28,16 +29,19 @@
  * When the PLC exits or is replaced, the rest of its record is followed by
  * waiting, and the next PLC starts with a hello of its own.
  *
- * --once writes hello, the stops and one state. It gives a PLC that has not
- * completed a scan yet a second to do so. It cannot tell a PLC that has died
- * from one between two scans.
+ * What a PLC that was killed leaves behind is therefore stalled from the start,
+ * once it is older than that; its stops and events are still written.
+ *
+ * --once writes hello, the stops and one state. If there is no scan yet, or
+ * the last one is too old, it allows a second for a new one, and then writes
+ * stalled in place of the state.
  *
  * Exit status:
  *   0   --once: a state was written
  *   1   the trace cannot be read (error io), the config file is not valid, or
  *       nobody reads the output any more (or death by SIGPIPE)
  *   2   usage
- *   4   --once: there is no trace, or no scan in it
+ *   4   --once: there is no trace, or no live scan in it
  *   5   the trace is of another version (error incompatible)
  *
  * Without --once it ends only on 1, 2, 5 or a signal.
@@ -65,8 +69,8 @@ enum { EXIT_OK = 0, EXIT_OTHER = 1, EXIT_USAGE = 2, EXIT_NO_TRACE = 4, EXIT_INCO
 #define RETRY_NS          (200 * MS)
 #define STALL_MIN_NS      (1000 * MS)
 #define STALL_CYCLES      10
-#define FIRST_SCAN_NS     (1000 * MS)   /* what --once allows for it */
-#define FIRST_SCAN_POLL   (10 * MS)
+#define LIVE_SCAN_NS      (1000 * MS)   /* what --once allows for one */
+#define LIVE_SCAN_POLL    (10 * MS)
 #define EVENTS_PER_LINE   1000u
 
 /* Enough lines for a full ring. A bound, so that a PLC that records faster
@@ -77,9 +81,7 @@ typedef struct {
     trace_reader_t     *reader;
     const trace_info_t *info;
     uint64_t            last_stop, last_event;
-    bool                seen;          /* a scan, and which one */
-    uint64_t            scan;
-    int64_t             advanced_ns;   /* when it was new, or the connection */
+    int64_t             scanned_ns;    /* end of the last scan, or the connection */
     bool                stalled;
 } watch_t;
 
@@ -133,27 +135,43 @@ static bool write_events(watch_t *w) {
     return true;
 }
 
+typedef enum { SCAN_LIVE, SCAN_TOO_OLD, SCAN_UNKNOWN } scan_age_t;
+
+/**
+ * The latest scan, if it is live. Its age is judged by its own time, on the
+ * clock the PLC uses too, not by when this process saw it: a PLC may have died
+ * long before anyone looked. And the clock is read before the trace, so that
+ * being held up in between cannot make a scan look older than it was.
+ *
+ * SCAN_UNKNOWN: there was none to read, but not for long enough to say more.
+ */
+static scan_age_t read_scan(watch_t *w, trace_state_t *s) {
+    const int64_t looked_ns = now_ns();
+    const bool got = trace_reader_state(w->reader, s) == PLC_OK;
+    /* The recorded time is the start of the scan. From its end, or one that
+     * took longer than the limit would be old before it was recorded. */
+    if (got) w->scanned_ns = s->mono_ns + (int64_t)s->stats.last_scan_us * 1000;
+
+    int64_t limit = (int64_t)w->info->cycle_us * 1000 * STALL_CYCLES;
+    if (limit < STALL_MIN_NS) limit = STALL_MIN_NS;
+    if (looked_ns - w->scanned_ns >= limit) return SCAN_TOO_OLD;
+    return got ? SCAN_LIVE : SCAN_UNKNOWN;
+}
+
 static bool write_state(watch_t *w) {
     static trace_state_t s;
-    /* The time from before the look at the trace is compared, and the one from
-     * after it is kept: being held up in between must not count as a stall. */
-    const int64_t looked_ns = now_ns();
-    const bool got = trace_reader_state(w->reader, &s) == PLC_OK;
-
-    if (got && (!w->seen || s.scan != w->scan)) {
-        w->seen        = true;
-        w->scan        = s.scan;
-        w->advanced_ns = now_ns();
-        w->stalled     = false;
-    } else if (!w->stalled) {
-        int64_t limit = (int64_t)w->info->cycle_us * 1000 * STALL_CYCLES;
-        if (limit < STALL_MIN_NS) limit = STALL_MIN_NS;
-        if (looked_ns - w->advanced_ns >= limit) {
-            w->stalled = true;
-            return json_status(stdout, "stalled", "no_scan");
-        }
+    switch (read_scan(w, &s)) {
+    case SCAN_LIVE:
+        w->stalled = false;
+        return json_state(stdout, w->info, &s);
+    case SCAN_TOO_OLD:
+        if (w->stalled) return true;
+        w->stalled = true;
+        return json_status(stdout, "stalled", "no_scan");
+    case SCAN_UNKNOWN:
+        break;
     }
-    return !got || w->stalled || json_state(stdout, w->info, &s);
+    return true;
 }
 
 /* ---- the connection ------------------------------------------------------ */
@@ -165,8 +183,8 @@ static plc_status_t connect_trace(watch_t *w, const char *instance) {
     const plc_status_t st = trace_reader_open(&w->reader, instance);
     const int err = errno;
     if (st == PLC_OK) {
-        w->info        = trace_reader_info(w->reader);
-        w->advanced_ns = now_ns();
+        w->info       = trace_reader_info(w->reader);
+        w->scanned_ns = now_ns();
     } else if (st == PLC_ERR_PROTO) {
         PLC_LOG_ERR("the trace of '%s' is of another version", instance);
         json_status(stdout, "error", "incompatible");
@@ -192,16 +210,16 @@ static int run_once(const char *instance) {
     int code = EXIT_OTHER;
     if (json_hello(stdout, instance, w.info)) {
         static trace_state_t s;
-        const int64_t deadline = w.advanced_ns + FIRST_SCAN_NS;
         int64_t at = now_ns();
-        bool got;
-        while (!(got = trace_reader_state(w.reader, &s) == PLC_OK) && now_ns() < deadline) {
-            sleep_period(&at, FIRST_SCAN_POLL);
+        const int64_t deadline = at + LIVE_SCAN_NS;
+        bool live;
+        while (!(live = read_scan(&w, &s) == SCAN_LIVE) && now_ns() < deadline) {
+            sleep_period(&at, LIVE_SCAN_POLL);
         }
         /* The stops after the state, so that one the state shows is there. */
-        if (write_stops(&w) && (got ? json_state(stdout, w.info, &s)
-                                    : json_status(stdout, "stalled", "no_scan"))) {
-            code = got ? EXIT_OK : EXIT_NO_TRACE;
+        if (write_stops(&w) && (live ? json_state(stdout, w.info, &s)
+                                     : json_status(stdout, "stalled", "no_scan"))) {
+            code = live ? EXIT_OK : EXIT_NO_TRACE;
         }
     }
     trace_reader_close(w.reader);
@@ -254,8 +272,8 @@ static int usage(void) {
           "  --once   write what there is now, with one state, and exit\n"
           "\n"
           "exit status: 0 a state was written (--once); 1 the trace cannot be read\n"
-          "or the output is closed; 2 usage; 4 no trace, or no scan in it (--once);\n"
-          "5 the trace is of another version\n", stderr);
+          "or the output is closed; 2 usage; 4 no trace, or no live scan in it\n"
+          "(--once); 5 the trace is of another version\n", stderr);
     return EXIT_USAGE;
 }
 

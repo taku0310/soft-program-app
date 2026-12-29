@@ -355,10 +355,14 @@ static void test_unreadable(void) {
 
 static trace_state_t g_scan;
 
-static trace_writer_t *open_trace(void) {
+/** The cycle sets the limit after which the trace counts as stalled: ten of
+ *  them. Tests that are not about that take one that never gets there. */
+#define NEVER_STALLS_US 10000000u
+
+static trace_writer_t *open_trace(uint32_t cycle_us) {
     static trace_info_t info;
     info.boot_id     = 0x1234;
-    info.cycle_us    = 10000;
+    info.cycle_us    = cycle_us;
     info.input_bytes = info.output_bytes = 100;
     memset(&g_scan, 0, sizeof(g_scan));
     trace_writer_t *w = NULL;
@@ -366,15 +370,19 @@ static trace_writer_t *open_trace(void) {
     return w;
 }
 
-/** One more scan, in which @p changes bytes of %I change. */
+/** One more scan, ending now, in which @p changes bytes of %I change. */
 static void scan(trace_writer_t *t, size_t changes) {
     for (size_t k = 0; k < changes; ++k) g_scan.i[k]++;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    g_scan.mono_ns = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec
+                   - (int64_t)g_scan.stats.last_scan_us * 1000;
     trace_writer_scan(t, &g_scan);
     g_scan.scan++;
 }
 
 static void test_instance_from_settings(void) {
-    trace_writer_t *t = open_trace();
+    trace_writer_t *t = open_trace(NEVER_STALLS_US);
     scan(t, 0);
 
     char name[96], quoted[96];
@@ -396,7 +404,7 @@ static void test_instance_from_settings(void) {
 }
 
 static void test_once_before_the_first_scan(void) {
-    trace_writer_t *t = open_trace();
+    trace_writer_t *t = open_trace(NEVER_STALLS_US);
     watch_t *w = start_watch(NULL, "--once", g_instance);
     CHECK_TYPE(next_line(w, HANG_MS), "hello");
     CHECK_LINE(next_line(w, HANG_MS), STALLED_LINE);
@@ -406,7 +414,7 @@ static void test_once_before_the_first_scan(void) {
     /* A PLC that is only just starting is given a moment. */
     int code = -1;
     for (int n = 0; n < ATTEMPTS && code != 0; ++n) {
-        t = open_trace();
+        t = open_trace(NEVER_STALLS_US);
         w = start_watch(NULL, "--once", g_instance);
         CHECK_TYPE(next_line(w, HANG_MS), "hello");
         scan(t, 0);
@@ -445,7 +453,7 @@ static void read_events(watch_t *w, uint64_t *seq, uint64_t last, uint64_t *lost
 }
 
 static void test_every_event_once(void) {
-    trace_writer_t *t = open_trace();
+    trace_writer_t *t = open_trace(NEVER_STALLS_US);
     uint64_t written = 0, seq = 0, lost = 0;
     for (; written < TRACE_EVENTS + 5000; written += 100) scan(t, 100);
 
@@ -464,13 +472,13 @@ static void test_every_event_once(void) {
 }
 
 static void test_stalled_and_back(void) {
-    trace_writer_t *t = open_trace();
+    trace_writer_t *t = open_trace(200000);    /* a limit of 2 s */
     watch_t *w = start_watch(NULL, g_instance, NULL);
     CHECK_TYPE(next_line(w, HANG_MS), "hello");
 
     /* Without even a first scan. It is said once, whatever time passes. */
     CHECK_LINE(next_line(w, HANG_MS), STALLED_LINE);
-    CHECK(next_line(w, 1500) == NULL);
+    CHECK(next_line(w, 2500) == NULL);
 
     scan(t, 1);
     CHECK_TYPE(skip_to(w, "events"), "events");
@@ -494,6 +502,20 @@ static void test_stalled_and_back(void) {
         CHECK_LINE(line, STALLED_LINE);
     }
 
+    /* A scan that took longer than the limit began that long ago, but it is
+     * new all the same. */
+    g_scan.stats.last_scan_us = 5000000;
+    scan(t, 0);
+    g_scan.stats.last_scan_us = 0;
+    CHECK_TYPE(next_line(w, HANG_MS), "state");
+
+    /* The watcher itself held up for longer than the limit is not a stall. */
+    kill(w->pid, SIGSTOP);
+    for (int ms = 0; ms < 2500; ms += 50) { scan(t, 0); pause_ms(50); }
+    kill(w->pid, SIGCONT);
+    for (int ms = 0; ms < 500; ms += 50) { scan(t, 0); pause_ms(50); }
+    while ((line = next_line(w, 0)) != NULL) CHECK_TYPE(line, "state");
+
     /* What a PLC recorded last is not lost because it is gone. */
     scan(t, 1);
     trace_writer_close(t);
@@ -513,28 +535,34 @@ static void test_stream_order(void) {
     const pid_t plc = start_plc(g_instance);
     wait_stopped(g_instance);
 
-    int states = 0;
-    for (int n = 0; n < ATTEMPTS && !(states >= 8 && states <= 11); ++n) {
+    int states = 0, others = 1;
+    for (int n = 0; n < ATTEMPTS && (others || states < 8 || states > 11); ++n) {
         watch_t *w = start_watch(NULL, g_instance, NULL);
         CHECK_TYPE(next_line(w, HANG_MS), "hello");
         CHECK_TYPE(next_line(w, HANG_MS), "stop");
         CHECK_TYPE(next_line(w, HANG_MS), "events");
+        /* The program changes nothing now, so from here on there are states
+         * only, unless the machine holds up the PLC for as long as a stall. */
         const char *line = next_line(w, HANG_MS);
-        CHECK_TYPE(line, "state");
-
-        uint64_t last = number_of(line, "scan");
+        others = !is_type(line, "state");
+        uint64_t last = others ? 0 : number_of(line, "scan");
         const int64_t end = now_ms() + 1000;
         for (states = 0; now_ms() < end; ) {
             line = next_line(w, (int)(end - now_ms()));
             if (!line) break;
-            CHECK_TYPE(line, "state");      /* the program changes nothing now */
+            if (!is_type(line, "state")) {
+                fprintf(stderr, "attempt %d: %.200s\n", n + 1, line);
+                others++;
+                continue;
+            }
             CHECK(number_of(line, "scan") >= last);
             last = number_of(line, "scan");
             states++;
         }
+        if (states < 8 || states > 11) fprintf(stderr, "attempt %d: %d states in a second\n", n + 1, states);
         end_watch(w);
     }
-    if (states < 8 || states > 11) fprintf(stderr, "%d states in a second\n", states);
+    CHECK_EQ_INT(others, 0);
     CHECK(states >= 8 && states <= 11);
     stop_plc(plc);
 }
@@ -610,6 +638,29 @@ static void test_killed_core_is_stalled(void) {
     CHECK(took <= 2000);
 }
 
+/** Whoever comes later must not take what is left for a running PLC. */
+static void test_killed_before_connecting(void) {
+    const pid_t plc = start_plc(g_instance);
+    wait_stopped(g_instance);
+    kill_child(plc);
+    pause_ms(1200);     /* the limit is 1 s; any longer is just as good */
+
+    watch_t *w = start_watch(NULL, g_instance, NULL);
+    CHECK_TYPE(next_line(w, HANG_MS), "hello");
+    CHECK_TYPE(next_line(w, HANG_MS), "stop");
+    CHECK_TYPE(next_line(w, HANG_MS), "events");
+    CHECK_LINE(next_line(w, HANG_MS), STALLED_LINE);
+    CHECK(next_line(w, 500) == NULL);
+    end_watch(w);
+
+    w = start_watch(NULL, "--once", g_instance);
+    CHECK_TYPE(next_line(w, HANG_MS), "hello");
+    CHECK_TYPE(next_line(w, HANG_MS), "stop");
+    CHECK_LINE(next_line(w, HANG_MS), STALLED_LINE);
+    CHECK_ENDED(w, EXIT_NO_TRACE);
+    unlink_region(g_instance);
+}
+
 /** Until @p w has filled its pipe and hangs in a write. */
 static void wait_stuck(const watch_t *w) {
     int held = 0, before = -1;
@@ -639,7 +690,6 @@ static void wait_next_scan(trace_reader_t *r, trace_state_t *s) {
  */
 static void test_stuck_reader_does_not_slow_the_core(void) {
     static trace_state_t alone0, alone1, read0, read1;
-    uint64_t more_overruns = 1, scans_alone = 0, scans_read = 0;
     int good = 0;
     for (int n = 0; n < ATTEMPTS && !good; ++n) {
         const pid_t plc_alone = start_plc(g_other), plc_read = start_plc(g_instance);
@@ -661,20 +711,20 @@ static void test_stuck_reader_does_not_slow_the_core(void) {
         CHECK_EQ_INT(trace_reader_state(alone, &alone1), PLC_OK);
         const uint64_t over_alone = alone1.stats.overruns - alone0.stats.overruns;
         const uint64_t over_read  = read1.stats.overruns - read0.stats.overruns;
-        more_overruns = over_read > over_alone ? over_read - over_alone : 0;
-        scans_alone   = alone1.scan - alone0.scan;
-        scans_read    = read1.scan - read0.scan;
-        good = more_overruns == 0 && scans_read * 10 >= scans_alone * 9;
+        const uint64_t scans_alone = alone1.scan - alone0.scan;
+        const uint64_t scans_read  = read1.scan - read0.scan;
+        good = over_read <= over_alone && scans_read * 10 >= scans_alone * 9;
+        if (!good) {
+            fprintf(stderr, "attempt %d: watched: %llu overruns in %llu scans; "
+                            "alone: %llu in %llu\n", n + 1,
+                    (unsigned long long)over_read, (unsigned long long)scans_read,
+                    (unsigned long long)over_alone, (unsigned long long)scans_alone);
+        }
 
         trace_reader_close(alone);
         trace_reader_close(read_);
         stop_plc(plc_alone);
         stop_plc(plc_read);
-    }
-    if (!good) {
-        fprintf(stderr, "%llu more overruns, %llu scans instead of %llu\n",
-                (unsigned long long)more_overruns, (unsigned long long)scans_read,
-                (unsigned long long)scans_alone);
     }
     CHECK(good);
 }
@@ -704,6 +754,7 @@ int main(void) {
     test_stop_record();
     test_restart();
     test_killed_core_is_stalled();
+    test_killed_before_connecting();
     test_stuck_reader_does_not_slow_the_core();
     TEST_REPORT("softplc_watch");
 }

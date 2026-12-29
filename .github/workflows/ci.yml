@@ -137,14 +137,17 @@ jobs:
             -e SOFTPLC_ROLE=none \
             -e SOFTPLC_TRACE=on \
             softplc/all-in-one:ci
-          # Until the core is up, softplc-watch exits with 4.
+          # Until the core is up and scanning, softplc-watch exits with 4.
           for _ in $(seq 60); do
             if docker exec "$name" softplc-watch --once >/dev/null; then break; fi
             sleep 0.5
           done
           # Not in a pipe, which would hide the exit code this is about.
-          out=$(docker exec "$name" softplc-watch --once)
+          code=0
+          out=$(docker exec "$name" softplc-watch --once) || code=$?
           printf '%s\n' "$out"
+          echo "exit code $code"
+          [ "$code" -eq 0 ]
           grep -q '"type":"state"' <<<"$out"
 
       # Configured entirely by mounted file, with no SOFTPLC_* in the
