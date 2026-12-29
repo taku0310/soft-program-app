@@ -29,6 +29,9 @@ Two processes, always — that split is the crash-containment boundary, and it
 does not change with how they are packaged. Whether they are one container or
 two is a deployment choice.
 
+What it can and cannot do, with its limits, is listed in
+[`docs/capabilities.md`](docs/capabilities.md) (Japanese).
+
 Read [`docs/architecture.md`](docs/architecture.md) for the design, and
 [`docs/adr/`](docs/adr/) for why each decision went the way it did.
 
