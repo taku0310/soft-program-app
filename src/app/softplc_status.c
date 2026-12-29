@@ -42,6 +42,7 @@
 #define STATUS_NOT_READY 3
 #define STATUS_ABSENT    4
 
+#if SOFTPLC_WITH_EIP || SOFTPLC_WITH_EIP_SCANNER
 /** Map a published region read-only. NULL if it is not there or is too small. */
 static void *map_ro(const char *name, size_t want, size_t *got) {
     const int fd = shm_open(name, O_RDONLY, 0);
@@ -61,6 +62,7 @@ static void *map_ro(const char *name, size_t want, size_t *got) {
 static const char *state_name(uint32_t s) {
     return plc_adapter_state_name((plc_adapter_state_t)s);
 }
+#endif
 
 #if SOFTPLC_WITH_EIP
 static int print_adapter(const char *instance) {
