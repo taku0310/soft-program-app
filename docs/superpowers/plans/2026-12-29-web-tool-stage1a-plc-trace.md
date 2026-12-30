@@ -705,14 +705,14 @@ Expected: すべて成功
 Run: `git diff origin/main --stat -- src/adapters docker/entrypoint.sh docker/docker-compose.yml docker/docker-compose.single.yml`
 Expected: 何も出ない
 
-- [ ] **Step 5: ユーザーの Mac で負荷を測る**
+- [x] **Step 5: ユーザーの Mac で負荷を測る**
 
 ユーザーに、実装したブランチで次を動かしてもらい、出た1行を設計書の12章に書く。
 
 Run: `docker build -f docker/Dockerfile.softplc --target build -t softplc-bench . && docker run --rm softplc-bench /src/build/bench_trace --check`
 Expected: 終了コード0。超えたら、マージの前にユーザーへ数字を示して相談する
 
-- [ ] **Step 6: コミットし、PRを出す**
+- [x] **Step 6: コミットし、PRを出す**
 
 ```bash
 git add docs README.md docker/README.md examples include
