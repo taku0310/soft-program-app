@@ -295,3 +295,30 @@ def test_no_proof_after_an_unreadable_event():
         timeline.add_state(state(scan, i="0100"))
     timeline.add_events([event(3, 80, "I", 0, 5, 6)], 0)
     assert ranges(everything(timeline)) == [(0, 39), (80, 80)]
+
+
+@pytest.mark.parametrize("items", [[[501, 110, us(110), "I", 1, 1, 4, 999]], None])
+def test_record_does_not_go_on_past_an_unreadable_event(items):
+    timeline = Timeline(HELLO)
+    timeline.add_events([event(500, 100, "I", 0, 0, 1)], 499)
+    with pytest.raises(BadLine):
+        timeline.add_events(items, 0)
+    for scan in (120, 130):
+        timeline.add_state(state(scan, i="0109"))
+    segment, = everything(timeline)
+    assert (segment["from_scan"], segment["to_scan"], segment["base"]["i"]) == (100, 100, [0, None])
+    # A good event later starts a new segment.
+    timeline.add_events([event(502, 140, "I", 0, 1, 2)], 0)
+    timeline.add_state(state(150, i="0209"))
+    assert ranges(everything(timeline)) == [(140, 150)]
+    assert everything(timeline)[0]["base"]["i"] == [1, 9]
+
+
+def test_state_line_ahead_of_an_unreadable_event_tells_nothing():
+    timeline = Timeline(HELLO)
+    timeline.add_events([event(500, 100, "I", 0, 0, 1)], 499)
+    timeline.add_state(state(112, i="0209"))
+    with pytest.raises(BadLine):
+        timeline.add_events([event(501, 111, "I", 0, 1, 2), event(502, 112, "I", 1, 4, 999)], 0)
+    segment, = everything(timeline)
+    assert (segment["from_scan"], segment["to_scan"], segment["base"]["i"]) == (100, 111, [0, None])

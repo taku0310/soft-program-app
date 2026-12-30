@@ -133,7 +133,8 @@ def test_reconnect_after_the_plc_dropped_old_events():
 
 
 def test_restart_starts_a_new_run():
-    session = fed(*RUN)
+    # The last line proves the record up to 3000.
+    session = fed(*RUN, state(3010, "0300", name="stopped"))
     old = session.clip(KEY, 10_000_000, 5_000_000)
     revision = session.revision
     session.feed(hello(B, "別の工程"))
@@ -218,7 +219,7 @@ def test_bad_line_is_skipped_and_logged_once(bad, caplog):
     {"cycle_us": 0}, {"steps": None}, {"causes": 5},
 ])
 def test_bad_hello_does_not_mix_runs(change, caplog):
-    session = fed(*RUN)
+    session = fed(*RUN, state(3010, "0300", name="stopped"))
     session.feed(changed(hello(B), **change))
     session.feed(events(event(6, 2600, "I", 1, 0, 9)))
     assert (session.hello, session.state, len(session.stops())) == (None, None, 1)
@@ -250,3 +251,38 @@ def test_stop_stays_in_the_record_when_the_computer_slept():
     clip = session.clip(KEY, 10_000_000, 3_600_000_000)
     assert ranges(clip) == [(1000, 3000), (9000, 9001)]
     assert ranges(session.clip(KEY, 0, 0)) == [(2000, 2000)]
+
+
+@pytest.mark.parametrize("next_line", [hello(B), changed(hello(B), steps=None)])
+def test_closed_run_ends_where_it_is_proved(next_line):
+    # Byte 1 was 9 for a moment before scan 2100, and those events never came.
+    session = fed(*RUN[:6], state(2100, "0300", name="stopped"))
+    assert ranges(session.clip(KEY, 0, 5_000_000)) == [(2000, 2100)]
+    session.feed(next_line)
+    assert ranges(session.clip(KEY, 0, 0)) == [(1000, 2010)]
+
+
+@pytest.mark.parametrize("end", [state(2001, "0300", name="stopped"), {"v": 1, "type": "stalled", "reason": "no_scan"}])
+def test_closed_run_has_the_stop_of_a_complete_pass(end):
+    # What softplc-watch writes of a PLC that was killed ends with "stalled" instead of a state.
+    session = fed(*RUN[:5], end, hello(B))
+    clip = session.clip(KEY, 0, 0)
+    assert ranges(clip) == [(1000, 2000)]
+    assert [item[0] for item in clip["segments"][0]["events"]] == [4, 5]
+
+
+def test_closed_run_leaves_out_the_stop_of_a_broken_pass():
+    # Another change of scan 2000 may have been on its way.
+    session = fed(*RUN[:5], hello(B))
+    assert ranges(session.clip(KEY, 0, 0)) == [(1000, 1999)]
+
+
+def test_waiting_proves_nothing():
+    # A new softplc-watch says it too, after a pass of the one before broke off.
+    session = fed(*RUN[:5], {"v": 1, "type": "waiting", "reason": "not_found"}, hello(B))
+    assert ranges(session.clip(KEY, 0, 0)) == [(1000, 1999)]
+
+
+def test_stop_without_a_step():
+    session = fed(hello(), stop(1, 10, step=0))
+    assert session.stops()[0]["step"] == "工程なし"

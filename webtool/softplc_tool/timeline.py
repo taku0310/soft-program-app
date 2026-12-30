@@ -50,7 +50,7 @@ class _Segment:
     def __init__(self, first: _Point, base: dict[_Key, int | None]) -> None:
         self.first = first
         self.last: _Point | None = None  # None: nothing is known to be complete yet
-        self.proved: _Point | None = None  # up to here no event can be missing, see Timeline._prove
+        self.proved: _Point | None = None  # up to here no event can be missing, see Timeline.prove
         self.base = base  # before events[0]; None is unknown
         self.events: list[list] = []
         self.last_event: _Point | None = None  # of any kind, also one that is not kept
@@ -173,8 +173,7 @@ class Timeline:
                 problem = error
                 self._unreadable = True
         self._forget_oldest()
-        if self._newest is not None:
-            self._segments[-1].take(self._newest)
+        self._take_newest()
         if problem is not None:
             raise problem
 
@@ -184,12 +183,21 @@ class Timeline:
         if self._newest is not None and sample.scan < self._newest.scan:
             return
         if state.get("type") == "state":
-            self._prove()
+            self.prove()
         self._newest = sample
         if not self._marks or (sample.scan > self._marks[-1][0] and
                                sample.us >= self._marks[-1][1] + _MARK_SPACING_US):
             self._marks.append((sample.scan, sample.us))
-        self._segments[-1].take(sample)
+        self._take_newest()
+
+    def close(self) -> None:
+        """No more lines will come. What is not proved is dropped, as nothing can correct it any more."""
+        self._end_segment()
+
+    def _take_newest(self) -> None:
+        # After an unreadable event, what a state line shows says nothing about the scans before it.
+        if self._newest is not None and not self._unreadable:
+            self._segments[-1].take(self._newest)
 
     def newest_us(self) -> int | None:
         """The time of the newest recorded scan."""
@@ -250,8 +258,8 @@ class Timeline:
         whole(item[7], "event value", limit)
         return True
 
-    def _prove(self) -> None:
-        """A state line has come: no event is missing up to the state or stop line before it.
+    def prove(self) -> None:
+        """A state line, or "stalled" in its place, has come: no event is missing up to the state or stop line before it.
 
         In each pass softplc-watch reads the stops, then the events until there
         are no more, then the state, and the PLC publishes the events of a scan
@@ -267,7 +275,7 @@ class Timeline:
             segment.proved = (newest.scan, newest.us)
 
     def _end_segment(self) -> None:
-        """Ends the newest segment before a gap."""
+        """Ends the newest segment before a gap, or for good."""
         segment = self._segments[-1]
         # Of the scan of the last event, some changes may be among the lost.
         end = segment.last_event[0] - 1 if segment.last_event else -1

@@ -15,7 +15,7 @@ KEPT_AFTER_US = 5_000_000
 
 # Not the settings and devices: a clip may be written to a file.
 _CLIP_HELLO = ("boot", "cycle_us", "input_bytes", "output_bytes", "steps", "conds", "causes")
-_STATUS_TYPES = ("waiting", "stalled", "error")  # these are for the Watcher
+_STATUS_TYPES = ("waiting", "error")  # these are for the Watcher
 _log = logging.getLogger(__name__)
 
 
@@ -100,7 +100,7 @@ class Session:
             return
         if kind == "hello":
             self._take_hello(line)
-        elif kind not in ("events", "state", "stop"):
+        elif kind not in ("events", "state", "stop", "stalled"):
             raise BadLine("unknown type")
         elif self._run is None:
             raise BadLine("no usable hello before it")
@@ -110,8 +110,10 @@ class Session:
             _check_diag(line)
             self._run.timeline.add_state(line)
             self.state, self.state_received = line, time.monotonic()
-        else:
+        elif kind == "stop":
             self._take_stop(self._run, line)
+        else:  # stalled: written where the state would be, so the events before it are complete
+            self._run.timeline.prove()
 
     def _take_hello(self, line: dict) -> None:
         try:
@@ -127,6 +129,8 @@ class Session:
 
     def _change_run(self, run: _Run | None) -> None:
         boots = {each.boot for each in (self._run, run) if each}
+        if self._run is not None:
+            self._run.timeline.close()
         for key, stop in self._stops.items():
             if stop.kept is None:
                 stop.kept = self._clip_now(key, stop, KEPT_BEFORE_US, KEPT_AFTER_US)
@@ -143,7 +147,7 @@ class Session:
             return
         run.timeline.add_state(line)
         self._stops[key] = _Stop({
-            "key": key, "wall_us": wall_us, "step": _name(run.hello["steps"], diag["step"], "name"),
+            "key": key, "wall_us": wall_us, "step": _step_name(run.hello["steps"], diag["step"]),
             "causes": [_name(run.hello["causes"], cause, "text") for cause in diag["causes"]], "boot": run.boot,
         }, line)
         if len(self._stops) > MAX_STOPS:
@@ -173,6 +177,10 @@ def _check_diag(line: dict) -> dict:
     for cause in diag["causes"]:
         whole(cause, "cause")
     return diag
+
+
+def _step_name(steps: list, number: int) -> str:
+    return _name(steps, number, "name") if number else "工程なし"
 
 
 def _name(defs: list, number: int, field: str) -> str:
