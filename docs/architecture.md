@@ -102,6 +102,30 @@ is the entire goal. Specifically **not** goals:
 See [ADR 0003](adr/0003-crash-containment-only.md) and
 [ADR 0004](adr/0004-no-restart-no-reconnect-state.md).
 
+## The scan record
+
+With `[core] trace = on` the core also writes each completed scan to a second
+shared memory region, `/softplc.<instance>.trace`, for tools to look at. It is
+off by default.
+
+```
+PLC core ── after each scan, writes ──▶ trace region ── maps read-only ──▶ softplc-watch ──▶ JSON lines
+```
+
+It holds the latest scan (`%I`, `%Q`, timing and what the program reported
+through `plc_diag.h`), the last 65,536 changes, the last 360,000 scan times,
+the last 32 stops, and what was fixed at start-up: the settings in force, the
+device table and the names the program registered.
+
+The data goes one way. The core never waits for a reader and reads nothing
+back. The state, stop and event slots carry a sequence number, and the scan
+times are guarded by the bounds of their ring, so a reader can tell that what
+it copied was being overwritten, and a slow one only loses old records. The
+work is done on the scan thread, inside the cycle, but is not counted in the scan
+times of the runtime statistics.
+
+See [ADR 0011](adr/0011-trace-is-observation-only.md).
+
 ## Failsafe
 
 Selectable per adapter through `AdapterCaps`, because neither answer is right

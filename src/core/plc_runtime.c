@@ -19,6 +19,7 @@ typedef struct plc_program {
 struct plc_runtime {
     plc_runtime_config_t cfg;
     plc_process_image_t  pi;
+    plc_diag_t           diag;
 
     plc_io_binding_t bindings[PLC_MAX_BINDINGS];
     size_t           binding_count;
@@ -39,6 +40,10 @@ struct plc_runtime {
     int      first_scan;
 
     plc_runtime_stats_t stats;
+    uint32_t            io_fault_run;
+
+    plc_scan_observer_fn observer;
+    void                *observer_user;
 };
 
 static PLC_TIME now_ns(void) {
@@ -92,6 +97,10 @@ plc_process_image_t *plc_runtime_image(plc_runtime_t *rt) {
     return rt ? &rt->pi : NULL;
 }
 
+plc_diag_t *plc_runtime_diag(plc_runtime_t *rt) {
+    return rt ? &rt->diag : NULL;
+}
+
 plc_status_t plc_runtime_bind_adapter(plc_runtime_t *rt,
                                       plc_protocol_adapter_t *adapter,
                                       size_t i_offset, size_t q_offset) {
@@ -140,6 +149,13 @@ plc_status_t plc_runtime_add_program(plc_runtime_t *rt, const char *name,
     return PLC_OK;
 }
 
+void plc_runtime_set_observer(plc_runtime_t *rt, plc_scan_observer_fn fn,
+                              void *user) {
+    if (!rt) return;
+    rt->observer      = fn;
+    rt->observer_user = user;
+}
+
 /* Phase 1: one exchange per adapter.  A timeout is not fatal - the adapter has
  * already written a failsafe image into %I - but it is counted and reported. */
 static plc_status_t scan_io(plc_runtime_t *rt) {
@@ -173,8 +189,12 @@ plc_status_t plc_runtime_scan_once(plc_runtime_t *rt) {
 
     /* --- 1. INPUT ------------------------------------------------------- */
     const plc_status_t io_st = scan_io(rt);
-    if (io_st != PLC_OK) {
+    if (io_st == PLC_OK) {
+        rt->io_fault_run = 0;
+    } else {
         rt->stats.io_faults++;
+        /* Stays at the top rather than wrapping: 0 would read as fresh. */
+        if (rt->io_fault_run < UINT32_MAX) rt->io_fault_run++;
         if (!rt->cfg.continue_on_io_fault) {
             PLC_LOG_ERR("scan %llu aborted: I/O fault (%s)",
                         (unsigned long long)rt->scan_no, plc_strerror(io_st));
@@ -216,6 +236,18 @@ plc_status_t plc_runtime_scan_once(plc_runtime_t *rt) {
             rt->stats.max_jitter_us = (uint64_t)jitter;
         }
         if (dur_us > rt->cfg.cycle_us) rt->stats.overruns++;
+    }
+
+    if (rt->observer) {
+        const plc_scan_view_t view = {
+            .scan         = ctx.scan,
+            .now          = ctx.now,
+            .io_fault_run = rt->io_fault_run,
+            .pi           = &rt->pi,
+            .stats        = &rt->stats,
+            .diag         = &rt->diag.now,
+        };
+        rt->observer(rt->observer_user, &view);
     }
 
     rt->last_scan_ns = t0;

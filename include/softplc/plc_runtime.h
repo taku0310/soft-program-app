@@ -18,6 +18,7 @@
 #ifndef SOFTPLC_PLC_RUNTIME_H
 #define SOFTPLC_PLC_RUNTIME_H
 
+#include "softplc/plc_diag.h"
 #include "softplc/process_image.h"
 #include "softplc/protocol_adapter.h"
 
@@ -87,6 +88,10 @@ void           plc_runtime_destroy(plc_runtime_t *rt);
 /** The image; valid for the runtime's lifetime. */
 plc_process_image_t *plc_runtime_image(plc_runtime_t *rt);
 
+/** The diagnostics a program reports into; valid for the runtime's lifetime
+ *  and usable whether or not anything records it.  NULL only if @p rt is. */
+plc_diag_t *plc_runtime_diag(plc_runtime_t *rt);
+
 /**
  * @brief Wire an opened adapter into the image.
  *
@@ -101,6 +106,32 @@ plc_status_t plc_runtime_bind_adapter(plc_runtime_t *rt,
 plc_status_t plc_runtime_add_program(plc_runtime_t *rt,
                                      const char *name,
                                      plc_pou_fn fn, void *user);
+
+/** One completed scan, as an observer sees it. */
+typedef struct plc_scan_view {
+    uint64_t scan;                      /**< ctx.scan of this scan */
+    PLC_TIME now;                       /**< ctx.now of this scan  */
+    /** Consecutive scans whose exchange failed, up to and including this one;
+     *  0 = the inputs are fresh. */
+    uint32_t io_fault_run;
+    const plc_process_image_t *pi;
+    const plc_runtime_stats_t *stats;   /**< with this scan counted */
+    const plc_diag_now_t      *diag;
+} plc_scan_view_t;
+
+/** The view and what it points to are valid during the call only. */
+typedef void (*plc_scan_observer_fn)(void *user, const plc_scan_view_t *v);
+
+/**
+ * @brief Have @p fn called at the end of every completed scan, on the scan
+ *        thread.  NULL detaches; there is one observer at most.
+ *
+ * It only looks: nothing it does reaches the program or the outputs.  Its own
+ * time is part of the cycle but not of the scan times in the stats, so it has
+ * to be short.  Not to be called while another thread is scanning.
+ */
+void plc_runtime_set_observer(plc_runtime_t *rt, plc_scan_observer_fn fn,
+                              void *user);
 
 /** Run exactly one scan.  Exposed so tests can step the engine. */
 plc_status_t plc_runtime_scan_once(plc_runtime_t *rt);

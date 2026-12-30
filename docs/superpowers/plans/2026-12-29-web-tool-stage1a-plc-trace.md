@@ -19,10 +19,10 @@
 | 計画 | リポジトリ | 内容 | 書く時期 |
 |---|---|---|---|
 | **1-A（この文書）** | soft-program-app | Macでの確認、診断の記録、登録口、`softplc-watch` | 今 |
-| 1-B | virtual-commissioning | 小型設備の登録、信号名ファイル、Mac用の構成 | Task 1 の結果が出て、1-A がマージされたら |
+| 1-B | virtual-commissioning | 小型設備の登録、信号名ファイル | Task 1 の結果が出て、1-A がマージされたら |
 | 1-C | soft-program-app、最後に virtual-commissioning | ツール（モニタ、リプレイ、設定）、通しの試験 | Task 1 の結果が出て、1-A がマージされたら |
 
-1-B と 1-C は、Task 1 の結果（案1で進めるか、ファイルの置き換え方、Mac用の構成が要るか）で中身が変わる。そのため、先に書かない。1-A は案1でも案2でも同じものが要る。
+1-B と 1-C は、Task 1 の結果（案1で進めるか、ファイルの置き換え方）で中身が変わる。そのため、先に書かない。1-A は案1でも案2でも同じものが要る。
 
 ## Global Constraints
 
@@ -70,29 +70,21 @@
 **Files:**
 - Modify: `docs/superpowers/specs/2026-12-29-web-tool-stage1-design.md`（12章に結果を足す）
 
-- [ ] **Step 1: 今の起動方法を聞く**
+- [x] **Step 1: 今の起動方法を聞く**
 
-ユーザーに、Macで使っている起動コマンドと、パネル（8080番）をMacのブラウザで開けているかを聞く。開けていれば Step 2 の `compose.mac.yml` は作らず、設計書の 6.1 の追加をやめる。
+2026-12-30 に確認した。ユーザーの Mac では、VCリポジトリの一番上で4つのコンテナが動いている。
 
-- [ ] **Step 2: VCリポジトリの一番上で、確認用の構成を作って起動する**
+- compose ファイル: `compose.yml`、`compose.oip.yml`、`compose.mac.yml`。`.env` もすでにある。
+- サービス: `softplc`、`eic202-line1-adapter`（パネル、`127.0.0.1:8080`）、`eic202-line1-service`、`oip-web`（OIPの3D画面、`127.0.0.1:8081`）。
+- 仮想リモートI/Oは、OIPからの書き込みが1秒途切れるとPLCとの接続をやめる。つながるのは、`http://127.0.0.1:8081/` でOIPを実行している間だけ。
 
-すでに `vrio_net` があれば、ネットワークの作成は飛ばす。`.env` があれば上書きせず、`COMPOSE_FILE` の行だけを足す。
+- [x] **Step 2: 確認用の構成を作る → しない**
 
-```bash
-docker network create --subnet 192.168.250.0/24 --gateway 192.168.250.254 vrio_net
-cat > compose.mac.yml <<'EOF'
-services:
-  eic202-line1-adapter:
-    ports:
-      - "127.0.0.1:8080:8080"
-EOF
-echo 'COMPOSE_FILE=compose.yml:compose.mac.yml' >> .env
-docker compose up -d --build
-```
+Mac用の構成がすでにあり、パネルも開けるため。**`compose.mac.yml` と `.env` は、作らない、上書きしない、消さない。** 前の版の手順は、ユーザーの `compose.mac.yml` を上書きし、後片付けで消すものだった。
 
-- [ ] **Step 3: 次の内容を `mac_check.py` として置き、動かす**
+- [x] **Step 3: 次の内容を `mac_check.py` として置き、動かす**
 
-途中で代役PLCを2回再起動する。設定ファイルは最後に元へ戻る。
+**OIPを実行したまま動かす。** 止まっていると、代役PLCがつながらない。途中で代役PLCを2回再起動する。設定ファイルは最後に元へ戻る。
 
 ```python
 #!/usr/bin/env python3
@@ -165,12 +157,12 @@ for name, ok in results.items():
 Run: `python3 mac_check.py`
 Expected: 4行とも `OK`
 
-- [ ] **Step 4: 後片付けをする**
+- [x] **Step 4: 後片付けをする**
 
-Run: `rm mac_check.py compose.mac.yml` を実行し、`.env` から `COMPOSE_FILE` の行を消してから `git status --short`
-Expected: 何も出ない
+Run: `rm mac_check.py` を実行してから `git status --short`
+Expected: 動かす前と同じ表示。`compose.mac.yml` と `.env` は消さない
 
-- [ ] **Step 5: 結果を設計書の12章に書き、コミットする**
+- [x] **Step 5: 結果を設計書の12章に書き、コミットする**
 
 日付、Mac の機種、Docker Desktop の版、4つの結果と測った値を書く。NG があれば次のとおりにする。
 
@@ -247,7 +239,7 @@ plc_diag_t *plc_runtime_diag(plc_runtime_t *rt);   /* in plc_runtime.h; never NU
 - `state` が `PLC_DIAG_STOPPED` のときの `step` は、止まる直前の工程。
 - `plc_runtime_diag()` は、記録が `off` でも使える。プログラム側に場合分けを書かせないため。
 
-- [ ] **Step 1: 失敗する試験を書く** — `tests/test_plc_diag.c`
+- [x] **Step 1: 失敗する試験を書く** — `tests/test_plc_diag.c`
 
 ```c
 static plc_diag_t d;
@@ -294,21 +286,21 @@ static void test_scan_values(void) {
 
 加えて `test_runtime_has_diag`: `plc_runtime_create()` 直後の `plc_runtime_diag(rt)` が `NULL` でなく、`now.state == PLC_DIAG_NONE`。
 
-- [ ] **Step 2: 失敗を確かめる**
+- [x] **Step 2: 失敗を確かめる**
 
 Run: `cmake -S . -B build -DSOFTPLC_WERROR=ON && cmake --build build -j`
 Expected: `plc_diag.h` がなくビルドに失敗
 
-- [ ] **Step 3: `plc_diag.c` と `plc_runtime_diag()` を実装する**
+- [x] **Step 3: `plc_diag.c` と `plc_runtime_diag()` を実装する**
 
 `plc_diag_t` は `struct plc_runtime` に値で持つ。`value` は `PLC_DIAG_VALUE_MAX - 1` バイトで切る（UTF-8の途中で切れた分は、Task 5 の出力側で直す）。`plc_diag_t *` が `NULL` のとき、`define` は `PLC_ERR_INVAL`、ほかは何もしない。
 
-- [ ] **Step 4: 試験が通ることを確かめる**
+- [x] **Step 4: 試験が通ることを確かめる**
 
 Run: `cmake --build build -j && ctest --test-dir build --output-on-failure`
 Expected: 今ある試験も含め、すべて PASS
 
-- [ ] **Step 5: コミット**
+- [x] **Step 5: コミット**
 
 ```bash
 git add include src/core tests CMakeLists.txt
@@ -396,7 +388,7 @@ void         trace_reader_close(trace_reader_t *r);
 - `trace_reader_events`: `seq > after` のものを古い順に返す。上書きで消えた件数を `*lost` に入れる。
 - `trace_reader_scan_time`: 輪から消えた、または未来のスキャン → `PLC_ERR_NOTFOUND`。
 
-- [ ] **Step 1: 失敗する試験を書く** — `tests/test_trace.c`（`instance` は `trace-test-<pid>`）
+- [x] **Step 1: 失敗する試験を書く** — `tests/test_trace.c`（`instance` は `trace-test-<pid>`）
 
 | 試験 | 確かめること |
 |---|---|
@@ -415,12 +407,12 @@ void         trace_reader_close(trace_reader_t *r);
 | `test_replaced_region` | 書く側を閉じて開き直すと、古い reader の `is_current` は `false`、新しい reader の `boot_id` は別の値 |
 | `test_reader_is_read_only` | 書く側が動いている間に reader を開閉しても、書く側の再 `open` 以外の動作に影響せず、名前が消えない |
 
-- [ ] **Step 2: 失敗を確かめる**
+- [x] **Step 2: 失敗を確かめる**
 
 Run: `cmake -S . -B build && cmake --build build -j`
 Expected: `trace_layout.h` がなくビルドに失敗
 
-- [ ] **Step 3: 形と書く側を実装する**
+- [x] **Step 3: 形と書く側を実装する**
 
 試験と宣言だけでは決まらない点:
 
@@ -439,18 +431,18 @@ store_release(lock, seq + 1);                  if (load_relaxed(lock) != a) retr
 - `trace_writer_scan` は、メモリの確保、ログ、システムコールをしない。
 - `input_bytes` か `output_bytes` が `TRACE_IMAGE_MAX` を超える `open` は `PLC_ERR_INVAL`。
 
-- [ ] **Step 4: 読む側を実装する**
+- [x] **Step 4: 読む側を実装する**
 
 - `O_RDONLY` と `PROT_READ` で開く。`plc_shm_attach` は読み書きで開くので使わない。
 - **共有メモリに `flock` をかけない。** `plc_shm_create` は、ほかの者がロックを持つと「同じ名前のPLCが動いている」と判断する。読む側が一瞬でもロックすると、PLCの起動を失敗させるおそれがある。
 - `is_current` は、名前から開き直した `st_ino` と、開いている領域の `st_ino` を比べる。
 
-- [ ] **Step 5: 試験が通ることを確かめる**
+- [x] **Step 5: 試験が通ることを確かめる**
 
 Run: `cmake --build build -j && ctest --test-dir build -R test_trace --repeat until-fail:20 --output-on-failure`
 Expected: 20回とも PASS
 
-- [ ] **Step 6: コミット**
+- [x] **Step 6: コミット**
 
 ```bash
 git add src/trace tests CMakeLists.txt
@@ -489,7 +481,7 @@ softplc_trace_t *softplc_trace_start(plc_runtime_t *rt, const char *instance, co
 void softplc_trace_stop(softplc_trace_t *t);
 ```
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 `tests/test_plc_config.c` に足す: 環境変数だけ、ファイルだけ、両方（環境変数が勝つ）、空の環境変数（ファイルが勝つ）、どちらもない、の5通りの `plc_cfg_origin`。
 
@@ -506,30 +498,34 @@ void softplc_trace_stop(softplc_trace_t *t);
 
 プロセス内の試験 `test_observer`: `plc_runtime_scan_once()` を3回呼び、`scan` が 0、1、2、`now` がプログラムの受け取った `ctx->now` と一致。交換が失敗するアダプタでは `io_fault_run` が 1、2、3 と増え、成功すると0に戻る。
 
-- [ ] **Step 2: 失敗を確かめる**
+- [x] **Step 2: 失敗を確かめる**
 
 Run: `cmake -S . -B build && cmake --build build -j`
 Expected: `plc_cfg_origin` などがなくビルドに失敗
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 - 観測の呼び出しは、`plc_runtime_scan_once` の統計を更新した後に置く。
 - 記録する設定は、`ROLE`、`INSTANCE`、`ADAPTERS`、`CYCLE_US`、`FAILSAFE`、`MAX_SCANS`、`LOG_LEVEL`、`TRACE` の有効な値と、設定ファイルのほかの項目、`SOFTPLC_` で始まる環境変数。重なりは除く。`CYCLE_US` は、不正な値が既定値に置き換わった後の、実際に使う数字にする。
-- 機器表は `eip_scanner_config_load` で読み直し、9項目に組み立てる。`role = scanner` のときだけ。
+- 機器表は `eip_scanner_config_load` で読み直し、9項目に組み立てる。スキャナのアダプタが組み込まれているときだけ（レビューで変更。3コンテナ構成は `role` を書かず `SOFTPLC_ADAPTERS` だけでスキャナを使うため、`role` では判断できない）。
+- 名前が秘密らしい設定（`TOKEN`、`PASSWORD`、`SECRET`、`AUTH`、末尾の `KEY` など。切る前の名前で判定する）は、値を `(hidden)` にして記録する。`softplc-watch` の出力はログに残りやすいため（レビューで追加）。
 - `boot_id` は、起動の実時刻（ナノ秒）と `getpid()` から作り、0を避ける。
+- 本体の設定（上の行の `ROLE` から `TRACE` まで）は、不正な値が既定値に置き換わったら、出どころを「既定値」として記録する。ほかの設定は、書かれたとおりに記録する。理由: 設計書 5.1 は、有効な値とその出どころを残すと決めている。ほかの設定は、何が有効かを本体が知らない。
+- `wall_ns` は、そのスキャンの開始の実時刻にする。理由: `mono_ns` と同じ瞬間を指すため。
+- 96件を超える設定は記録せず、件数を示す警告を1回出す。理由: 黙って落とさないため。
 - `softplc_main.c` では、プログラムの登録が済んだ後、最初のスキャンの前に `softplc_trace_start` を呼ぶ。工程の名前が登録された後でないと、情報に入らないためである。`i_bytes`・`q_bytes` には、アダプタを並べた合計（`i_offset`、`q_offset`）を渡す。終了の経路（失敗を含む）で `softplc_trace_stop` を呼ぶ。
 - ログは1行: 成功 `trace: recording to <name>`、失敗 `trace: disabled, <reason>; the PLC runs without it`。
 
-- [ ] **Step 4: 計測プログラムを書く** — `tools/bench_trace.c`
+- [x] **Step 4: 計測プログラムを書く** — `tools/bench_trace.c`
 
 `trace_writer_scan` を、`%I`・`%Q` 各64バイトを毎回すべて変え、条件8個で100,000回呼ぶ。1行で出す: `mean_us=<x.x> p99.9_us=<x.x> max_us=<x.x>`。`--check` を付けると、平均20または99.9%点100を超えたとき終了コード1。CMakeには `bench_exchange` と同じ条件で足すが、`SOFTPLC_WITH_EIP` には依存させない。
 
-- [ ] **Step 5: 試験と計測をする**
+- [x] **Step 5: 試験と計測をする**
 
 Run: `cmake --build build -j && ctest --test-dir build --output-on-failure && ./build/bench_trace --check`
 Expected: すべて PASS、`bench_trace` は終了コード0。出た数字と機械の名前をコミットの本文に書く
 
-- [ ] **Step 6: コミット**
+- [x] **Step 6: コミット**
 
 ```bash
 git add include src tests tools CMakeLists.txt
@@ -568,9 +564,11 @@ bool json_status(FILE *f, const char *type, const char *reason); /* waiting, sta
 ```
 
 - `diag.state` は `none`、`wait_link`、`running`、`stopped`。`source` は `default`、`file`、`env`。
+- 条件の `kind` の2つ目は `keep` と書く。理由: `PLC_DIAG_KEEP` に合わせる（上の例には `advance` しかない）。
+- `diag.causes` は、番号だけの配列にする（例: `[1]`）。理由: 文言と復旧方法は `hello` の `causes` にある。
 - `items` は `[seq, scan, mono_us, kind, offset, size, before, after]`。`kind` は `I`、`Q`、`step`、`state`。知らない種類は数字のまま出す。
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 `json_string` の入力と出力:
 
@@ -584,21 +582,21 @@ bool json_status(FILE *f, const char *type, const char *reason); /* waiting, sta
 
 ほかに、`json_hello`、`json_state`、`json_stop`、`json_events` を `open_memstream` に書き、上の形と文字列で完全一致すること。書けない `FILE *`（`/dev/full` を `setvbuf` で無バッファにしたもの）では `false` を返すこと。
 
-- [ ] **Step 2: 失敗を確かめる**
+- [x] **Step 2: 失敗を確かめる**
 
 Run: `cmake -S . -B build && cmake --build build -j`
 Expected: `json_out.h` がなくビルドに失敗
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 壊れたUTF-8は、最大の不正な並びごとに `\ufffd` 1つへ置き換える。長すぎる符号化とサロゲートも不正とする。各関数は最後に `fflush` し、`ferror` で判定する。
 
-- [ ] **Step 4: 試験が通ることを確かめる**
+- [x] **Step 4: 試験が通ることを確かめる**
 
 Run: `cmake --build build -j && ctest --test-dir build -R test_json_out --output-on-failure`
 Expected: PASS
 
-- [ ] **Step 5: コミット**
+- [x] **Step 5: コミット**
 
 ```bash
 git add src/trace tests CMakeLists.txt
@@ -615,7 +613,7 @@ git commit -m "Write trace records as JSON lines"
 
 **Interfaces:**
 - Consumes: `trace_reader_*`（Task 3）、`json_*`（Task 5）、`plc_config_bootstrap`、`plc_cfg_str`
-- Produces: `softplc-watch [--once] [INSTANCE]`
+- Produces: `softplc-watch [--once] [--until-stdin-closes] [INSTANCE]`（`--until-stdin-closes` はレビューで追加。標準入力が閉じたら終了コード0で終わる）
 
 動作の決まり:
 
@@ -627,7 +625,13 @@ git commit -m "Write trace records as JSON lines"
 - `--once` は `hello`、`stop`、`state` を出して終わる。終了コードは、出せたら0、領域がなければ4、版が違えば5。
 - 標準出力に書けなくなったら終わる（`SIGPIPE` は既定の動作のまま）。
 
-- [ ] **Step 1: 失敗する試験を書く** — 実際の `softplc` と `softplc-watch` を子プロセスで動かす
+実装で変えた点:
+
+- 新しさは、最後のスキャンの終わり（`mono_ns` + `last_scan_us`）から判断する。上の上限より古ければ、つないだ直後でも `stalled` を出し、`state` は出さない。`--once` は `hello`、`stop`、`stalled` を書いて終了コード4。理由: 設計書は、古い値を今の値として見せることを禁じている。
+- 領域が読めないときは `error`（`reason` は `io`）を出して終了コード1。理由: 「PLCが動いていない」と区別するため。
+- 試験で周期超過を比べる相手のPLCは、見ている側のPLCと同時に動かす。理由: 機械の揺れが両方に同じように出るため。
+
+- [x] **Step 1: 失敗する試験を書く** — 実際の `softplc` と `softplc-watch` を子プロセスで動かす
 
 | 試験 | 確かめること |
 |---|---|
@@ -637,31 +641,31 @@ git commit -m "Write trace records as JSON lines"
 | `test_restart` | PLCを `SIGTERM` で止めて起動し直すと、`waiting` のあと、別の `boot` の `hello` が出る |
 | `test_killed_core_is_stalled` | PLCを `SIGKILL` すると、2秒以内に `stalled` が1行だけ出て、その後1秒間 `state` が出ない |
 | `test_incompatible` | 版の違う領域で終了コード5 |
-| `test_stuck_reader_does_not_slow_the_core` | `softplc-watch` の出力パイプを読まずに3秒置き、次に `SIGSTOP`、最後に `SIGKILL` する。その間、PLCのスキャンが進み続け、`overruns` が、`softplc-watch` を動かさない同じ長さの運転より増えない。周期は10 ms。共有のCIで揺れるので、増えたら最大3回までやり直し、毎回増えたら失敗とする |
+| `test_stuck_reader_does_not_slow_the_core` | `softplc-watch` の出力パイプを読まずに3秒置き、次に `SIGSTOP`、最後に `SIGKILL` する。その間、PLCのスキャンが進み続け、`overruns` が、`softplc-watch` を動かさない同じ長さの運転より増えない。周期は10 ms。共有のCIで揺れるので、増えたら最大10回までやり直し、毎回増えたら失敗とする（3回では、混んだ機械で偶然失敗しうるため、レビューで変更。このリポジトリを使うイメージの作成も止めてしまう） |
 
 停止と日本語の名前を通しで確かめるため、試験用のPLCプログラム `tests/watch_program/stopper.c` を足し、`SOFTPLC_PROGRAM_DIR` と同じ作りの別の実行ファイル `softplc_watch_fixture` を作る。このプログラムは、工程1「準備」を0.1秒、工程2「確認待ち」を制限0.3秒で待ち、時間切れで原因1「時間切れ」で止まる。設備の名前は使わない。`test_stop_record` は、`stop` の行に `"step":2`、`"causes":[1]` があり、`hello` に `確認待ち` があることを確かめる。
 
-- [ ] **Step 2: 失敗を確かめる**
+- [x] **Step 2: 失敗を確かめる**
 
 Run: `cmake -S . -B build && cmake --build build -j`
 Expected: `softplc_watch.c` がなくビルドに失敗
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 `softplc-watch` は `softplc_trace_reader` と `softplc_core` だけにリンクする。アダプタは要らない。待ちは `clock_nanosleep` の絶対時刻で、100ミリ秒の間隔をずらさない。
 
-- [ ] **Step 4: 試験が通ることを確かめる**
+- [x] **Step 4: 試験が通ることを確かめる**
 
 Run: `cmake --build build -j && ctest --test-dir build -R softplc_watch --repeat until-fail:5 --output-on-failure`
 Expected: 5回とも PASS
 
-- [ ] **Step 5: イメージとCIに入れる**
+- [x] **Step 5: イメージとCIに入れる**
 
 - `Dockerfile.softplc` と `Dockerfile.plc-core` に `COPY --from=build /src/build/softplc-watch /usr/local/bin/softplc-watch` を足す。
 - CIの `images` に、記録を有効にしたコンテナを起動し、`docker exec <name> softplc-watch --once` の終了コードが0で、出力に `"type":"state"` があることを確かめる Step を足す。最後にコンテナを消す。
 - CIの `build-and-test` に `./build/bench_trace` を足す。`--check` は付けない（共有の機械の数字で合否を決めないため）。
 
-- [ ] **Step 6: コミット**
+- [x] **Step 6: コミット**
 
 ```bash
 git add src tests docker CMakeLists.txt .github
@@ -680,35 +684,35 @@ git commit -m "Add softplc-watch, which streams the trace as JSON"
 - Consumes: Task 2〜6 で決めた名前と動作
 - Produces: なし
 
-- [ ] **Step 1: ADR 0011 を書く**
+- [x] **Step 1: ADR 0011 を書く**
 
 今あるADRと同じ見出しと英語で、次を残す。決定: 記録は観測専用で、制御の判断に使わず、既定で無効。理由: ADR 0002（PLCのメモリを共有しない）との違いは、写しを一方向に出すだけで、読む側は書けないこと。結果: `softplc` のオプションでなく別の実行ファイルにした理由、読む側が `flock` を使わない理由、再起動で記録が消えること。
 
-- [ ] **Step 2: ほかの文書を直す**
+- [x] **Step 2: ほかの文書を直す**
 
 - `README.md`: PLC core の表に `SOFTPLC_TRACE`（既定 `off`）を足す。`softplc-watch` の使い方と、プログラムから診断を登録する短い例を足す。
 - `examples/config/softplc.conf`: `# trace = off` を、共有メモリを約6 MB使うことの説明と一緒に、コメントで足す。
 - `docker/README.md`: 共有メモリの名前の一覧に `/softplc.<instance>.trace` を足す。
 - `docs/architecture.md`: 記録の流れを1節足す。
 
-- [ ] **Step 3: 全体を確かめる**
+- [x] **Step 3: 全体を確かめる**
 
 Run: `cmake -S . -B build -DSOFTPLC_WITH_OPENER=OFF -DSOFTPLC_WERROR=ON && cmake --build build -j && ctest --test-dir build --output-on-failure && SOFTPLC_CONFIG=examples/config/softplc.conf ./build/softplc --show-config && tests/program_dir_check.sh && tools/entrypoint_restart_check.sh build`
 Expected: すべて成功
 
-- [ ] **Step 4: 使わない人への影響がないことを確かめる**
+- [x] **Step 4: 使わない人への影響がないことを確かめる**
 
 Run: `git diff origin/main --stat -- src/adapters docker/entrypoint.sh docker/docker-compose.yml docker/docker-compose.single.yml`
 Expected: 何も出ない
 
-- [ ] **Step 5: ユーザーの Mac で負荷を測る**
+- [x] **Step 5: ユーザーの Mac で負荷を測る**
 
 ユーザーに、実装したブランチで次を動かしてもらい、出た1行を設計書の12章に書く。
 
 Run: `docker build -f docker/Dockerfile.softplc --target build -t softplc-bench . && docker run --rm softplc-bench /src/build/bench_trace --check`
 Expected: 終了コード0。超えたら、マージの前にユーザーへ数字を示して相談する
 
-- [ ] **Step 6: コミットし、PRを出す**
+- [x] **Step 6: コミットし、PRを出す**
 
 ```bash
 git add docs README.md docker/README.md examples include
@@ -716,6 +720,17 @@ git commit -m "Document the trace and record why it is observation only"
 ```
 
 ---
+
+## 1-C の計画に引き継ぐこと
+
+- イベント1より前のイメージは全て0、ステップは0、状態は `none`。イベントが失われた所は、後のイベントの `before` を使う。その後に変化がない所は、次の `state` の行で直す。
+- `state` と `stop` の行は、それまでに出た `events` より新しいことがある。イベントは行の順でなく、スキャン番号で当てる。
+- 知らない行の種類とイベントの種類は読み飛ばす。
+- `settings` のうち本体の設定は効いている値。ほかは書かれたままと出所なので、誤った値とは分からず、既定のままのものは出ない。
+- `--once` の終了コード4は、記録がないか、動いているスキャンがないかのどちらか。最後の行（`waiting` か `stalled`）で見分ける。
+- **`softplc-watch` は、標準入力をつないだまま、`--until-stdin-closes` を付けて呼ぶ。** `docker compose exec -T` は標準入力をつなぐ（`docker exec` なら `-i`）。`docker exec` は、クライアントだけが終わってもコンテナの中のプロセスを終わらせない。実際のコンテナで確かめた（2026-12-30）: オプションなしでは、SIGKILL、SIGTERM、SIGINT のどれでも残り、オプションを付けると残らない。
+- 記録を読めないときの `error` の理由は `io`（終了コード1）。
+- スキャンごとの時刻の表は共有メモリにだけあり、JSONには出ない。入力の再生（段階3）には新しい行の種類が要るので、知らない種類は読み飛ばせるようにする。
 
 ## 設計書との対応
 
@@ -728,5 +743,5 @@ git commit -m "Document the trace and record why it is observation only"
 | 8.2 入力を再生するための記録 | Task 3 の `test_replay_inputs` |
 | 10章 PLCへの影響、切り離し | Task 4 の計測、Task 6 の `test_stuck_reader_does_not_slow_the_core`、Task 7 の Mac での計測 |
 | 12章 小さな確認 | Task 1、Task 7 の Step 5 |
-| 6章（小型設備、Mac用の構成） | 計画 1-B |
+| 6章（小型設備。6.1 の追加はやめた） | 計画 1-B |
 | 7章〜9章（画面、設定、安全）、10章の残り | 計画 1-C |

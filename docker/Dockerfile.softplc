@@ -76,6 +76,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd --system --uid 10001 --no-create-home softplc
 
 COPY --from=build /src/build/softplc              /usr/local/bin/softplc
+COPY --from=build /src/build/softplc-watch        /usr/local/bin/softplc-watch
 COPY --from=build /src/build/softplc-eip-adapter  /usr/local/bin/softplc-eip-adapter
 COPY --from=build /src/build/softplc-eip-scanner  /usr/local/bin/softplc-eip-scanner
 COPY --chmod=0755 docker/entrypoint.sh            /usr/local/bin/softplc-entrypoint

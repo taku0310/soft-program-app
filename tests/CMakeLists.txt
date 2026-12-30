@@ -15,6 +15,11 @@ softplc_add_test(test_std_fb)
 softplc_add_test(test_adapter_contract)
 softplc_add_test(test_plc_config)
 softplc_add_test(test_scan_overrun)
+softplc_add_test(test_plc_diag)
+softplc_add_test(test_trace)
+target_link_libraries(test_trace PRIVATE softplc_trace_reader)
+softplc_add_test(test_json_out)
+target_link_libraries(test_json_out PRIVATE softplc_trace_reader)
 
 # The ladder logic itself. Needs the examples dir for the POU it exercises.
 add_executable(test_demo_program test_demo_program.c
@@ -72,3 +77,33 @@ target_compile_definitions(test_status_json PRIVATE
 add_dependencies(test_status_json softplc)
 add_test(NAME test_status_json COMMAND test_status_json)
 set_tests_properties(test_status_json PROPERTIES TIMEOUT 60)
+
+# The trace as the PLC process itself starts it. The start-up code is also
+# compiled in, for the cases no configuration of the real binary reaches.
+add_executable(test_trace_runtime test_trace_runtime.c test_proc.c
+               ${CMAKE_SOURCE_DIR}/src/app/softplc_trace.c)
+target_link_libraries(test_trace_runtime PRIVATE
+  ${SOFTPLC_ADAPTERS_LINK} softplc_trace_reader)
+target_include_directories(test_trace_runtime PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src/app)
+target_compile_definitions(test_trace_runtime PRIVATE
+  SOFTPLC_PATH="$<TARGET_FILE:softplc>")
+add_dependencies(test_trace_runtime softplc)
+add_test(NAME test_trace_runtime COMMAND test_trace_runtime)
+set_tests_properties(test_trace_runtime PROPERTIES TIMEOUT 120)
+
+# softplc-watch reads a PLC from outside, so it needs one whose program is
+# known. SOFTPLC_PROGRAM_DIR may be anything; this is the same executable with
+# a program of the test's own.
+add_executable(softplc_watch_fixture ${SOFTPLC_APP_SRC} watch_program/stopper.c)
+target_link_libraries(softplc_watch_fixture PRIVATE ${SOFTPLC_ADAPTERS_LINK})
+
+add_executable(test_softplc_watch test_softplc_watch.c test_proc.c)
+target_link_libraries(test_softplc_watch PRIVATE softplc_trace_reader)
+target_include_directories(test_softplc_watch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(test_softplc_watch PRIVATE
+  WATCH_PATH="$<TARGET_FILE:softplc-watch>"
+  FIXTURE_PATH="$<TARGET_FILE:softplc_watch_fixture>")
+add_dependencies(test_softplc_watch softplc-watch softplc_watch_fixture)
+add_test(NAME test_softplc_watch COMMAND test_softplc_watch)
+set_tests_properties(test_softplc_watch PROPERTIES TIMEOUT 300)

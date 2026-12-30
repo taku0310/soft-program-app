@@ -138,6 +138,7 @@ example.
 | `SOFTPLC_FAILSAFE` | `hold` | `hold` or `clear` — see [ADR 0005](docs/adr/0005-failsafe-policy.md) |
 | `SOFTPLC_MAX_SCANS` | `0` | stop after N scans; `0` runs until signalled |
 | `SOFTPLC_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` |
+| `SOFTPLC_TRACE` | `off` | `on` records every scan in shared memory for [`softplc-watch`](#watching-a-running-plc) |
 | `SOFTPLC_CONFIG` | `/etc/softplc/softplc.conf` | the config file. Named explicitly, it must exist; left unset, the default path is read if present |
 
 `role` is one value rather than a set because CIP class 1 I/O uses UDP 2222 at
@@ -211,6 +212,114 @@ docker build -f docker/Dockerfile.softplc --build-context program=/path/to/progr
 
 Every `*.c` directly in the directory is built in; subdirectories are not, so
 tests can live beside the program.
+
+## Watching a running PLC
+
+With `[core] trace = on` (`SOFTPLC_TRACE=on`) the core records every scan in
+about 6 MB of shared memory, `/softplc.<instance>.trace`: `%I` and `%Q`, their
+changes, what the program reports about itself, and the settings in force. It
+is off by default. The record is for looking only
+([ADR 0011](docs/adr/0011-trace-is-observation-only.md)).
+
+`softplc-watch` reads it from outside the PLC and writes JSON, one object per
+line:
+
+```sh
+SOFTPLC_TRACE=on SOFTPLC_INSTANCE=line1 ./build/softplc &
+./build/softplc-watch line1           # every 100 ms, until interrupted
+./build/softplc-watch --once line1    # hello, the stops, one state; then exit
+```
+
+The instance defaults to `SOFTPLC_INSTANCE`, then to `default`.
+
+* Run it as the user the core runs as: the region is created `0600`. In the
+  containers, `docker exec <core container> softplc-watch` does that.
+* `docker exec` does not take the watcher with it when it is ended from outside:
+  the watcher stays in the container. A tool that starts and ends it should
+  attach its standard input and use `--until-stdin-closes`:
+  `docker exec -i <core container> softplc-watch --until-stdin-closes`, or
+  `docker compose exec -T ...`, which attaches it by itself.
+* A clean stop of the PLC removes the record. A killed PLC leaves it behind:
+  the next start with the trace on replaces it; with the trace off it stays,
+  and is reported as `stalled`.
+* The scan times and overrun count in it do not include the cost of recording.
+* `%I` is recorded as it is when the scan ends, so a program that writes to
+  `%I` changes what is recorded.
+* The settings include every `SOFTPLC_*` one. Where the name looks like that of a
+  secret (`TOKEN`, `PASSWORD`, `SECRET`, `AUTH`, a final `KEY` and so on) the value is
+  recorded as `(hidden)`; do not rely on it for a secret under another name.
+* A PLC that stops scanning is reported as `stalled`, and no `state` is written
+  for it.
+* `--once` exits with 0 if it wrote a state, 4 if there is no trace or no live
+  scan in it. [`softplc_watch.c`](src/app/softplc_watch.c) lists the line types
+  and the other exit codes.
+
+### Reporting from a program
+
+A program can say which step it is in, what it is waiting for and why it
+stopped ([`include/softplc/plc_diag.h`](include/softplc/plc_diag.h)). Register
+the names once, then report each scan. This is a whole program directory in one
+file:
+
+```c
+#include "softplc/user_program.h"
+
+enum { STEP_WAIT = 1, STEP_DONE = 2 };
+enum { COND_SENSOR = 1 };
+enum { CAUSE_TIMEOUT = 1 };
+
+typedef struct {
+    plc_diag_t *diag;
+    uint16_t    step;
+    PLC_TIME    in_step;
+} state_t;
+
+static void program(plc_pou_ctx_t *ctx) {
+    state_t *st = ctx->user;
+    const PLC_BOOL sensor = plc_pi_get_bit(ctx->pi, PLC_AREA_I, 0, 0);
+
+    PLC_BOOL timed_out = st->step == STEP_WAIT && st->in_step > PLC_TIME_S(5);
+    if (!timed_out) {                  /* a timeout holds until a restart */
+        st->in_step += ctx->dt;
+        if (st->step == STEP_WAIT && sensor) {
+            st->step = STEP_DONE;
+            st->in_step = 0;
+        }
+        timed_out = st->step == STEP_WAIT && st->in_step > PLC_TIME_S(5);
+    }
+
+    plc_diag_begin(st->diag, timed_out ? PLC_DIAG_STOPPED : PLC_DIAG_RUNNING,
+                   st->step, st->in_step);
+    if (st->step == STEP_WAIT) {
+        plc_diag_cond(st->diag, COND_SENSOR, PLC_DIAG_ADVANCE, 0, sensor,
+                      sensor ? "ON" : "OFF");
+    }
+    if (timed_out) plc_diag_cause(st->diag, CAUSE_TIMEOUT);
+}
+
+plc_status_t softplc_register_programs(plc_runtime_t *rt) {
+    static state_t st;
+    st.diag = plc_runtime_diag(rt);
+    st.step = STEP_WAIT;
+
+    plc_status_t r = plc_diag_define_step(st.diag, STEP_WAIT,
+                                          "wait for sensor", PLC_TIME_S(5));
+    if (r == PLC_OK) {
+        r = plc_diag_define_step(st.diag, STEP_DONE, "done", 0);
+    }
+    if (r == PLC_OK) {
+        r = plc_diag_define_cond(st.diag, COND_SENSOR, "sensor", "ON");
+    }
+    if (r == PLC_OK) {
+        r = plc_diag_define_cause(st.diag, CAUSE_TIMEOUT, "sensor timeout",
+                                  "check the sensor, then restart");
+    }
+    return r == PLC_OK ? plc_runtime_add_program(rt, "wait", program, &st) : r;
+}
+```
+
+Reporting works the same with the trace off. Only one program should report:
+a second `plc_diag_begin` in a scan discards what the first one reported.
 
 ## Adding a protocol
 

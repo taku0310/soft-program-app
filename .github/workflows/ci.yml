@@ -33,6 +33,11 @@ jobs:
           SOFTPLC_MAX_SCANS=500 \
           ./build/softplc
 
+      # Numbers for the log only. A shared runner's timing says nothing about
+      # the budget, so this does not pass --check.
+      - name: Measure what the trace costs
+        run: ./build/bench_trace
+
       - name: Build a program from another directory
         run: tests/program_dir_check.sh
 
@@ -120,6 +125,40 @@ jobs:
               -e SOFTPLC_MAX_SCANS=300 \
               softplc/all-in-one:ci
           done
+
+      # As a tool does it: from inside the container, as the container's own
+      # user, because the trace is readable by nobody else.
+      - name: Read the trace of a running container
+        run: |
+          set -e
+          name=ci-trace
+          trap 'docker logs "$name" || true; docker rm -f "$name" >/dev/null || true' EXIT
+          docker run -d --name "$name" \
+            -e SOFTPLC_ROLE=none \
+            -e SOFTPLC_TRACE=on \
+            softplc/all-in-one:ci
+          # Until the core is up and scanning, softplc-watch exits with 4.
+          for _ in $(seq 60); do
+            if docker exec "$name" softplc-watch --once >/dev/null; then break; fi
+            sleep 0.5
+          done
+          # Not in a pipe, which would hide the exit code this is about.
+          code=0
+          out=$(docker exec "$name" softplc-watch --once) || code=$?
+          printf '%s\n' "$out"
+          echo "exit code $code"
+          [ "$code" -eq 0 ]
+          grep -q '"type":"state"' <<<"$out"
+          # Ending `docker exec` leaves what it started, unless that notices
+          # its input close. The input is a pipe that stays open until then.
+          sleep 60 | docker exec -i "$name" softplc-watch --until-stdin-closes >/dev/null &
+          client=$!
+          watchers() { docker top "$name" -eo pid,args | grep -c -- --until-stdin-closes || true; }
+          for _ in $(seq 40); do [ "$(watchers)" -eq 1 ] && break; sleep 0.25; done
+          [ "$(watchers)" -eq 1 ]
+          kill -KILL "$client"
+          for _ in $(seq 40); do [ "$(watchers)" -eq 0 ] && break; sleep 0.25; done
+          [ "$(watchers)" -eq 0 ]
 
       # Configured entirely by mounted file, with no SOFTPLC_* in the
       # environment: the path a deployment that uses the file actually takes.

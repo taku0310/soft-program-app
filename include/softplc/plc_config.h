@@ -95,6 +95,17 @@ const char *plc_config_source(void);
  */
 const char *plc_cfg_str(const char *key, const char *fallback);
 
+/** Where ::plc_cfg_str takes a value from. */
+typedef enum {
+    PLC_CFG_DEFAULT = 0,   /**< neither: the caller's fallback */
+    PLC_CFG_FILE    = 1,
+    PLC_CFG_ENV     = 2
+} plc_cfg_origin_t;
+
+/** Which of them ::plc_cfg_str uses for @p key.  This is about the text only:
+ *  ::plc_cfg_u32 and ::plc_cfg_bool may still reject it for their fallback. */
+plc_cfg_origin_t plc_cfg_origin(const char *key);
+
 /** As ::plc_cfg_str, decimal.  A value that is not a number, or is zero, or
  *  overflows, yields @p fallback: every numeric setting here is a size, a
  *  period or an assembly instance, and none of them may be zero. */
