@@ -10,6 +10,8 @@
 
 **Spec:** [段階1の設計書](../specs/2026-12-29-web-tool-stage1-design.md)（この計画は 7.4、8章の保存と反映、8.1の通信設定、9〜12章の設定の分）。前の計画は [1-C1](2026-12-30-web-tool-stage1c1-monitor-replay.md)。分け方、PRの順番、依存もそこに書いた。
 
+**承認と進め方:** 2026-12-30 にユーザーが承認した。superpowers:subagent-driven-development を使い、Task ごとに新しい担当が実装し、別の担当が確かめてから次へ進む（1-A と同じ）。実装は、計画とは別のセッションで行う。
+
 **始める条件:** 1-C1 の Task 7 のPRがマージ済み。
 
 ## Global Constraints
