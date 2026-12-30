@@ -329,7 +329,7 @@ class Session:
 - `hello` の `settings` と `devices` は clip に入れない。
 - 知らない `type` と、`v` が1でない行は捨て、1回だけログに出す。
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 | 試験 | 確かめること |
 |---|---|
@@ -344,15 +344,22 @@ class Session:
 | `test_restart_starts_a_new_run` | `boot` が変わると、前の停止は残り、新しいPLCのイベントが混ざらない |
 | `test_clip_has_no_settings` | clip のJSONに `settings` と `SOFTPLC_` がない |
 
-- [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'timeline or session'`。Expected: モジュールがなく FAIL
-- [ ] **Step 3: 実装する**
-- [ ] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
-- [ ] **Step 5: コミット**
+- [x] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'timeline or session'`。Expected: モジュールがなく FAIL
+- [x] **Step 3: 実装する**
+- [x] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
+- [x] **Step 5: コミット**
 
 ```bash
 git add webtool
 git commit -m "Rebuild any recorded scan from the changes"
 ```
+
+**計画からの変更:**
+
+- 記録の切れ目は、行の `lost` ではなく、イベントの通し番号の飛びで見つける。つなぎ直したあとの `lost` は、ツールがすでに持っているイベントも数えるため。続けて読んでいる間は、どちらでも同じになる。
+- `state` か `stop` の行が、まだ届いていない変化を示しているとき（値がイベントから復元したものと合わないとき）は、そのイベントが届くまで、区間をその行のスキャンまで延ばさない。延ばすと、古い値を正しい値のように見せるため。
+- 使えない `hello` が来たら、前のPLCの記録をそこで固定し、次の正しい `hello` まで行を捨てる。どのPLCの行かわからず、混ざるおそれがあるため。
+- `webtool/tests/data/watch.jsonl`（本物の `softplc-watch` の出力）を試験の材料に足した。
 
 ---
 
