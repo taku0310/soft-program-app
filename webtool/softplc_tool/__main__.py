@@ -90,7 +90,10 @@ async def _watch_until_told_to_stop(watcher: Watcher) -> int:
     """`docker` has a process group of its own, so Ctrl+C does not reach it: the Watcher has to end it."""
     loop = asyncio.get_running_loop()
     told = asyncio.Event()
-    for number in STOP_SIGNALS:
+    # What was ignored at the start stays ignored: with nohup the tool outlives its terminal.
+    numbers = [number for number in STOP_SIGNALS
+               if not (number == signal.SIGHUP and signal.getsignal(number) == signal.SIG_IGN)]
+    for number in numbers:
         loop.add_signal_handler(number, told.set)
     watching = asyncio.create_task(watcher.run())
     stopping = asyncio.create_task(told.wait())
@@ -105,7 +108,7 @@ async def _watch_until_told_to_stop(watcher: Watcher) -> int:
     finally:
         stopping.cancel()
         await _end(watching)
-        for number in STOP_SIGNALS:
+        for number in numbers:
             loop.remove_signal_handler(number)
 
 

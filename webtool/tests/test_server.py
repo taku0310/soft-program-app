@@ -91,6 +91,12 @@ async def next_view(ws, seconds: float = 2.0) -> dict:
     return await ws.receive_json(timeout=seconds)
 
 
+async def until(condition, seconds: float = 5.0) -> None:
+    async with asyncio.timeout(seconds):
+        while not condition():
+            await asyncio.sleep(0.02)
+
+
 async def raw_exchange(port: int, request: str) -> bytes:
     """What a client that does not tidy up paths gets."""
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -290,9 +296,11 @@ async def test_view_rate(tmp_path):
                     received.append(await next_view(ws, 0.6))
 
         collecting = asyncio.create_task(collect())
+        started = time.monotonic()
         for number in range(100):
             session.feed(state(number))
-            await asyncio.sleep(0.01)
+            # By the clock, so that the flood lasts 1 s on a busy computer too: the count below depends on it.
+            await asyncio.sleep(started + (number + 1) * 0.01 - time.monotonic())
         await collecting
     assert 2 <= len(received) <= 7
     assert received[-1]["state"]["scan"] == 118
@@ -364,19 +372,21 @@ async def test_page_that_stops_reading_is_cut(tmp_path, caplog):
 
             collecting = asyncio.create_task(collect())
             with jammed_page(server.port) as jammed:
+                await until(lambda: len(pages) == 2)
                 started = time.monotonic()
                 cut_after = None
                 # Lines of the usual size, about 550 bytes, as often as a PLC writes them.
                 for number in range(70):
                     session.feed(state(number))
                     await asyncio.sleep(0.1)
-                    if cut_after is None and number > 5 and len(pages) == 1:
+                    if cut_after is None and len(pages) == 1:
                         cut_after = time.monotonic() - started
                 assert cut_after is not None and cut_after < 4.5
                 assert await was_cut(jammed)
             # The healthy page has lived through several pings.
             assert not ws.closed and len(pages) == 1
-            assert received[-1]["state"]["scan"] == STATE["scan"] + 69
+            # The server may still be resting before it sends the newest.
+            await until(lambda: received and received[-1]["state"]["scan"] == STATE["scan"] + 69)
             collecting.cancel()
     assert [record for record in caplog.records if record.levelname in ("WARNING", "ERROR")] == []
 
@@ -390,9 +400,7 @@ async def test_failure_while_sending_closes_the_page(tmp_path, monkeypatch, capl
     async with serving(folder_of_machine(tmp_path), prepare=apps.append) as server, server.ws() as ws:
         message = await ws.receive(timeout=2)
         assert (message.type, message.data) == (aiohttp.WSMsgType.CLOSE, 1011)
-        async with asyncio.timeout(2):
-            while apps[0][server_module._PAGES]:
-                await asyncio.sleep(0.02)
+        await until(lambda: not apps[0][server_module._PAGES])
     assert "broken on purpose" in caplog.text
 
 
@@ -400,10 +408,10 @@ async def test_failure_while_sending_closes_the_page(tmp_path, monkeypatch, capl
 
 
 @contextlib.asynccontextmanager
-async def command(*arguments: str):
+async def command(*arguments: str, **options):
     process = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "softplc_tool", *arguments,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **options,
     )
     try:
         yield process
@@ -523,6 +531,8 @@ async def test_ctrl_c(fake_docker, tmp_path, watch, number):
                 sent = time.monotonic()
                 process.send_signal(number)
                 closing = await ws.receive(timeout=2)
+                while closing.type == aiohttp.WSMsgType.TEXT:  # a view that was on its way
+                    closing = await ws.receive(timeout=2)
                 code, _, errors = await finished(process)
                 assert time.monotonic() - sent < 2.0
     assert closing.type == aiohttp.WSMsgType.CLOSE and closing.data == 1001
@@ -531,6 +541,24 @@ async def test_ctrl_c(fake_docker, tmp_path, watch, number):
     async with asyncio.timeout(2):
         while not all(is_gone(pid) for pid in pids):
             await asyncio.sleep(0.02)
+
+
+async def test_ignored_sighup_stays_ignored(fake_docker, tmp_path):
+    def as_nohup_does():
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+    port = free_port()
+    async with command("--port", str(port), str(folder_of_machine(tmp_path)), preexec_fn=as_nohup_does) as process:
+        await first_line(process)
+        await until(lambda: fake_docker.calls("exec"))  # the handlers are in place by now
+        process.send_signal(signal.SIGHUP)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.5):
+                await process.wait()
+        async with aiohttp.ClientSession() as client, client.get(f"http://127.0.0.1:{port}/api/stops") as response:
+            assert response.status == 200
+        process.send_signal(signal.SIGINT)
+        assert (await finished(process))[0] == 0
 
 
 async def test_failure_of_the_watcher_ends_the_tool(fake_docker, tmp_path, monkeypatch, caplog, capsys):
