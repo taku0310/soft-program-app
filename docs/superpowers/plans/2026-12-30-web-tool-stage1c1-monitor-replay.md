@@ -243,7 +243,7 @@ class Watcher:
 
 `tests/fake_docker.py` は、試験のフォルダに `docker` という名前で置き、`PATH` の先頭に入れる。フォルダの `scenario.json`（`container`、`watch`: `lines` / `missing` / `real` / `hang`、`daemon`: `up` / `down`）を呼ばれるたびに読み、上の表の終了コードと標準エラーをそのまま返す。`lines` は `lines.jsonl` を流し、`#sleep 0.1` の行で待つ。流し終えたら、標準入力が閉じるまで待つ。呼ばれた引数は `calls.jsonl` に残す。`real` は Task 7 で使う。
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 | 試験 | 確かめること |
 |---|---|
@@ -256,15 +256,22 @@ class Watcher:
 | `test_comes_back` | `stopped` から `container` を `running` に変えると、3秒以内に `live` |
 | `test_ends_with_the_tool` | `run()` を取り消すと、2秒以内に偽のプロセスが終わる |
 
-- [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'docker or watcher'`。Expected: モジュールがなく FAIL
-- [ ] **Step 3: 実装する。** 理由を決める部分は、終了コード、標準エラー、`ps` の結果を受け取る純粋な関数 `explain_exit(code: int, stderr: str, error_reason: str | None, container: str | None) -> Connection` に分ける
-- [ ] **Step 4: 試験を通す** — Run: `.venv/bin/pytest webtool -k 'docker or watcher'`。Expected: PASS
-- [ ] **Step 5: コミット**
+- [x] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'docker or watcher'`。Expected: モジュールがなく FAIL
+- [x] **Step 3: 実装する。** 理由を決める部分は、終了コード、標準エラー、`ps` の結果を受け取る純粋な関数 `explain_exit(code: int, stderr: str, error_reason: str | None, container: str | None) -> Connection` に分ける
+- [x] **Step 4: 試験を通す** — Run: `.venv/bin/pytest webtool -k 'docker or watcher'`。Expected: PASS
+- [x] **Step 5: コミット**
 
 ```bash
 git add webtool
 git commit -m "Keep softplc-watch running and say why when it is not"
 ```
+
+**計画からの変更:**
+
+- 黙ったときのやり直しを広げた。1行も書かない `exec` は10秒で終わらせる。5秒の無音は、最後の行が `state` のときだけでなく、`waiting` と `stalled` 以外のすべてで適用する（`hello` や `events` のあとに黙るのも、`state` と同じく異常なため）。
+- 表にない終わり方（終了コード0を含む）は `connecting` とし、標準エラーを `detail` に入れる。
+- `docker` は自分のプロセスグループで動かし、強制終了はグループごと行う（`docker` が子として動かす compose のプラグインを残さないため）。
+- `explain_exit` は引数にサービス名がないので、コマンドに `<service>` と書いて返し、`Watcher` が置き換える。
 
 ---
 
