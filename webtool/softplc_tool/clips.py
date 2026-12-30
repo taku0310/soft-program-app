@@ -7,16 +7,12 @@ from bisect import bisect_right
 from collections.abc import Iterator
 from operator import itemgetter
 
-from .timeline import time_of
+from .timeline import BYTE_VALUES, EVENT_FIELDS, IMAGE_BYTES_MAX, SCAN, US, time_of
 
 KEY = "[0-9a-f]{16}-[0-9]{1,20}"  # the boot and the serial of a stop
 
 _COUNT_END = 2**64
 _TIME_END = 2**63 // 1000 + 1  # whole microseconds of a time that json_out.c has in nanoseconds
-_BYTE_VALUES = 256
-_IMAGE_BYTES_MAX = 65536
-_EVENT_FIELDS = 8
-_SCAN, _US = 1, 2  # where an event has them
 _BOOT = re.compile("[0-9a-f]{16}")
 _HEX_DIGITS = set("0123456789abcdefABCDEF")
 
@@ -59,15 +55,15 @@ def trim(clip: dict, max_events: int) -> dict:
 
 def _nearest(events: list[list], scan: int, count: int) -> tuple[int, int]:
     """Where the events nearest to the scan begin and end. Those of the scan itself come first."""
-    middle = bisect_right(events, scan, key=itemgetter(_SCAN))
+    middle = bisect_right(events, scan, key=itemgetter(SCAN))
     low = high = middle
     while high - low < count:
-        if high == len(events) or (low > 0 and scan - events[low - 1][_SCAN] <= events[high][_SCAN] - scan):
+        if high == len(events) or (low > 0 and scan - events[low - 1][SCAN] <= events[high][SCAN] - scan):
             low -= 1
         else:
             high += 1
     # Without its last events, a scan would have wrong values. The first ones can go into the base.
-    while middle < high < len(events) and events[high][_SCAN] == events[high - 1][_SCAN]:
+    while middle < high < len(events) and events[high][SCAN] == events[high - 1][SCAN]:
         high -= 1
     return max(high - count, 0), high
 
@@ -84,15 +80,15 @@ def _part(segment: dict, low: int, high: int, stop: tuple[int, int]) -> dict | N
                 base[kind.lower()][offset] = after
             else:
                 base[kind] = after
-        part.update(base=base, from_scan=events[low - 1][_SCAN], from_us=events[low - 1][_US])
+        part.update(base=base, from_scan=events[low - 1][SCAN], from_us=events[low - 1][US])
     if high < len(events):
-        last = events[high][_SCAN] - 1
+        last = events[high][SCAN] - 1
         if last < part["from_scan"]:
             return None
-        known = [(part["from_scan"], part["from_us"]), *((event[_SCAN], event[_US]) for event in events[low:high][-1:])]
+        known = [(part["from_scan"], part["from_us"]), *((event[SCAN], event[US]) for event in events[low:high][-1:])]
         if part["from_scan"] <= stop[0] <= last:
             known.append(stop)
-        part.update(to_scan=last, to_us=time_of(max(known), (events[high][_SCAN], events[high][_US]), last))
+        part.update(to_scan=last, to_us=time_of(max(known), (events[high][SCAN], events[high][US]), last))
     return part
 
 
@@ -107,7 +103,9 @@ def covered(clip: dict) -> tuple[int, int]:
 
 
 def covers(clip: dict, other: dict) -> bool:
-    """Whether the clip tells all that the other does."""
+    """Whether the clip tells all that the other does. One with images of other sizes tells nothing of the same."""
+    if any(clip["hello"][name] != other["hello"][name] for name in ("input_bytes", "output_bytes")):
+        return True
     # Where nothing changed, the ends of a segment are estimates and can differ by a scan.
     slack = 2 * clip["hello"]["cycle_us"]
     return all(any(_tells(segment, part, slack) for segment in clip["segments"]) for part in other["segments"])
@@ -126,6 +124,25 @@ def _base_values(segment: dict) -> Iterator[int | None]:
     yield from base["q"]
     yield base["step"]
     yield base["state"]
+
+
+def with_times_of(clip: dict, other: dict) -> dict:
+    """The clip with what another of the same stop knows of the time of day.
+
+    A tool that was opened later has not heard the lines from which the other knows it.
+    """
+    if "clock" not in clip:
+        return clip  # it knows the time everywhere
+    return {**clip, "clock": [list(point) for point in sorted({**_times(other), **_times(clip)}.items())]}
+
+
+def _times(clip: dict) -> dict[int, int]:
+    """The time of day at some times of the PLC's clock. Without a "clock", both went alike in the whole clip."""
+    if "clock" in clip:
+        return dict(clip["clock"])
+    stop, segments = clip["stop"], clip["segments"]
+    ends = [segments[0]["from_us"], segments[-1]["to_us"]] if segments else []
+    return {us: us - stop["mono_us"] + stop["wall_us"] for us in (*ends, stop["mono_us"])}
 
 
 # --- checking a clip ---
@@ -163,7 +180,7 @@ def check_clip(clip: object, key: str) -> None:
     hello, stop = clip["hello"], clip["stop"]
     _check_fields(hello, _HELLO, "hello")
     sizes = {"I": hello["input_bytes"], "Q": hello["output_bytes"]}
-    _require(max(sizes.values()) <= _IMAGE_BYTES_MAX and hello["cycle_us"] > 0, "hello")
+    _require(max(sizes.values()) <= IMAGE_BYTES_MAX and hello["cycle_us"] > 0, "hello")
     for name, types in (("steps", _STEP), ("conds", _COND), ("causes", _CAUSE)):
         for each in hello[name]:
             _check_fields(each, types, name)
@@ -172,6 +189,18 @@ def check_clip(clip: object, key: str) -> None:
     last = (-1, 0)
     for segment in clip["segments"]:
         last = _check_segment(segment, sizes, last)
+    # Only there if the time of day jumped: see clock.py.
+    if "clock" in clip:
+        _check_clock(clip["clock"])
+
+
+def _check_clock(clock: object) -> None:
+    _require(type(clock) is list, "clock")
+    last = -1
+    for point in clock:
+        _require(type(point) is list and [type(each) for each in point] == [int, int], "clock")
+        _require(last < point[0] and all(each in _NUMBERS["time"] for each in point), "clock")
+        last = point[0]
 
 
 def _check_stop(stop: dict, sizes: dict[str, int]) -> None:
@@ -192,18 +221,18 @@ def _check_segment(segment: object, sizes: dict[str, int], last: tuple[int, int]
     for kind in ("I", "Q"):
         image = base.get(kind.lower())
         _require(type(image) is list and len(image) == sizes[kind], "base")
-        _require(all(value is None or (type(value) is int and 0 <= value < _BYTE_VALUES) for value in image), "base")
+        _require(all(value is None or (type(value) is int and 0 <= value < BYTE_VALUES) for value in image), "base")
     for name in ("step", "state"):
         _require(base.get(name, "") is None or (type(base.get(name)) is int and 0 <= base[name] < _COUNT_END), "base")
     scan, us = segment["from_scan"], segment["from_us"]
     _require(last[0] < scan and last[1] <= us, "order of segments")
-    limits = {("I", offset): _BYTE_VALUES for offset in range(sizes["I"])}
-    limits.update({("Q", offset): _BYTE_VALUES for offset in range(sizes["Q"])})
+    limits = {("I", offset): BYTE_VALUES for offset in range(sizes["I"])}
+    limits.update({("Q", offset): BYTE_VALUES for offset in range(sizes["Q"])})
     limits.update({("step", 0): _COUNT_END, ("state", 0): _COUNT_END})
     whole = {int}
     for event in segment["events"]:
-        _require(type(event) is list and len(event) >= _EVENT_FIELDS, "event")
-        seq, at, at_us, kind, offset, size, before, after = event[:_EVENT_FIELDS]
+        _require(type(event) is list and len(event) >= EVENT_FIELDS, "event")
+        seq, at, at_us, kind, offset, size, before, after = event[:EVENT_FIELDS]
         # One check for all of them: there can be a million events at the start of the tool.
         if {type(seq), type(at), type(at_us), type(offset), type(size), type(before), type(after)} != whole \
                 or type(kind) is not str or at < scan or at_us < us \

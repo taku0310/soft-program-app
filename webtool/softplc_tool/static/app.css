@@ -117,7 +117,8 @@ body[data-stale] td[data-cell=value]:not([data-recorded]), body[data-stale] tr t
 
 /* The history */
 #history { table-layout: fixed; }
-#history .time-col { width: 150px; }
+/* Room for a time with the year. */
+#history .time-col { width: 180px; }
 #history .step-col { width: 18%; }
 #history .saved-col { width: 70px; }
 #history .delete-col { width: 84px; }

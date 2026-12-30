@@ -67,6 +67,45 @@ def test_stopped(tool, page):
     expect(page.locator("#history tbody tr")).to_contain_text("13:42:07.310")
 
 
+def test_state_before_its_stop(tool, page):
+    """Until the line of the new stop is here, the page says what the state says, and nothing of the stop before."""
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page)
+    expect(page.locator("#which")).to_have_text("今の停止")
+    tool.plc.set(diag=RUNNING)
+    expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
+    page.evaluate("""() => {
+      window.seen = new Set();
+      const look = () => {
+        window.seen.add(document.getElementById("title").textContent + document.getElementById("when").textContent);
+        requestAnimationFrame(look);
+      };
+      look();
+    }""")
+    line = tool.plc.stop_after_the_stops_were_read(
+        diag=diag("stopped", 1, 0, [cond(3, "OFF", False), CONNECTED], [2]))
+    expect(page.locator("#title")).to_have_text("工程「準備」で止まりました")
+    expect(page.locator("#which")).to_have_text("今の停止")
+    expect(page.locator("#when")).to_be_hidden()
+    expect(page.locator("#causes li")).to_have_text(["停止ボタンが押された"])
+    expect(page.locator("#wait")).to_have_text("止まった瞬間の記録はまだありません")
+    expect_rows(page, "#conditions", [["停止ボタン解除", "ON", "OFF"], ["リモートI/O接続", "接続中", "接続中"]])
+    page.wait_for_timeout(500)
+    expect(page.locator("#history tbody tr")).to_have_count(1)
+    expect(page.locator("#history tr[aria-current]")).to_have_count(0)
+    tool.plc.set(diag=diag("stopped", 1, 0, [cond(3, "ON", True), CONNECTED], [2]))
+    expect_rows(page, "#conditions", [["停止ボタン解除", "ON", "ON"], ["リモートI/O接続", "接続中", "接続中"]])
+    tool.plc.write(line)
+    expect(page.locator("#history tbody tr")).to_have_count(2)
+    expect_rows(page, "#conditions", [
+        ["停止ボタン解除", "ON", "OFF", "ON"], ["リモートI/O接続", "接続中", "接続中", "接続中"]])
+    expect(page.locator("#wait")).to_be_hidden()
+    expect(page.locator("#history tr[aria-current]")).to_contain_text("準備")
+    # Never the step of one stop with the time of the other.
+    assert [text for text in page.evaluate("[...window.seen]") if "確認待ち" in text and "止まりました" in text] == []
+
+
 def test_two_causes(tool, page):
     tool.plc.begin()
     tool.plc.stop(41, diag={**STOPPED, "causes": [1, 2]})
@@ -340,6 +379,63 @@ def test_signals_do_not_fit(tool, page):
     expect(page.locator("#watch tbody tr")).to_have_count(4)
     expect(page.locator("#watch-reason")).to_contain_text("動いているPLCは入力 3 バイト・出力 1 バイトです")
     expect(page.get_by_text("IN_A")).to_have_count(0)
+    expect(page.locator("#tree")).to_contain_text("信号名：今のPLCには使えません。")
+
+
+def save_a_stop(tool, page, first: dict | None = None, **state) -> None:
+    """And closes the tool. The PLC of the stop is gone afterwards."""
+    tool.plc.begin(first, **state)
+    tool.plc.stop(41)
+    tool.plc.tick(600)
+    tool.start()
+    page.goto(tool.url)
+    expect(page.locator("#history tbody tr")).to_contain_text("保存済み")
+    tool.stop()
+
+
+def test_names_of_a_saved_stop_without_a_plc(tool, page):
+    save_a_stop(tool, page)
+    tool.docker.set(container="exited")
+    tool.start()
+    page.reload()
+    expect(page.locator("#connection")).to_have_attribute("data-kind", "stopped")
+    page.locator("#history tbody tr").click()
+    expect(watched(page, "%IX1.0")).to_have_text("ON")
+    expect(page.locator("#watch tbody tr")).to_have_count(2)
+    expect(page.locator("#watch")).to_contain_text("IN_A")
+    expect(page.locator("#watch-reason")).to_be_hidden()
+    expect(page.locator('[data-track="%IX1.0"]')).to_be_visible()
+
+
+def test_names_of_a_saved_stop_with_another_plc(tool, page):
+    """The names fit the record, and not the PLC of now."""
+    save_a_stop(tool, page)
+    tool.plc.begin(hello(boot="00000000000000b2", input_bytes=4), i=b"\x01\x01\x00\x00")
+    show(tool, page)
+    expect(watched(page, "%IB3")).to_have_text("0x00（0）")
+    expect(page.locator("#watch")).not_to_contain_text("IN_A")
+    page.locator("#history tbody tr").click()
+    expect(watched(page, "%IX1.0")).to_have_text("ON")
+    expect(page.locator("#watch")).to_contain_text("IN_A")
+    expect(page.locator("#watch-reason")).to_be_hidden()
+    page.locator("#back-to-now").click()
+    expect(watched(page, "%IB3")).to_have_text("0x00（0）")
+    expect(page.locator("#watch")).not_to_contain_text("IN_A")
+    expect(page.locator("#watch-reason")).to_contain_text("動いているPLCは入力 4 バイト")
+
+
+def test_saved_stop_the_names_do_not_fit(tool, page):
+    save_a_stop(tool, page, hello(input_bytes=2), i=b"\x01\x01")
+    tool.docker.set(container="exited")
+    tool.start()
+    page.reload()
+    page.locator("#history tbody tr").click()
+    expect(watched(page, "%IB1")).to_have_text("0x01（1）")
+    expect(page.locator("#watch tbody tr")).to_have_count(4)
+    expect(page.locator("#watch")).not_to_contain_text("IN_A")
+    expect(page.locator("#watch-reason")).to_have_text(
+        "この記録は入力 2 バイト・出力 2 バイトのPLCのものです。信号名ファイル（入力 3 バイト・出力 2 バイト）と違うので、"
+        "信号名を使わず番地で出しています")
 
 
 # --- old values and lost connections ---

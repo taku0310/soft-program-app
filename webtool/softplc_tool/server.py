@@ -94,23 +94,30 @@ async def _index(request: web.Request) -> web.FileResponse:
 
 async def _machine(request: web.Request) -> web.Response:
     equipment, hello = request.app[_EQUIPMENT], request.app[_SESSION].hello
-    signals, problem = _signals(equipment.signals, hello)
     return web.json_response({
         "id": equipment.id, "name": equipment.name, "boot": _boot(hello), "hello": hello,
-        "signals": signals, "signals_problem": problem,
+        **_signals(equipment.signals, hello),
     })
 
 
-def _signals(path: Path | None, hello: dict | None) -> tuple[list[dict], str | None]:
-    """The names that fit the PLC, or why there are none. Read each time: the file may have been made again."""
+def _signals(path: Path | None, hello: dict | None) -> dict:
+    """The names, the sizes they are for, and why they are of no use for the PLC of now.
+
+    The names are told also if they do not fit it: they may fit a record. Whoever shows them has to compare the sizes.
+    Read each time: the file may have been made again.
+    """
+    nothing = {"signals": [], "signals_sizes": None, "signals_problem": None}
     if path is None:
-        return [], None
+        return nothing
     try:
         names = load_signals(path)
     except EquipmentError as error:
-        return [], str(error)
-    problem = None if hello is None else mismatch(names, hello)
-    return ([] if problem else [asdict(signal) for signal in names.signals]), problem
+        return {**nothing, "signals_problem": str(error)}
+    return {
+        "signals": [asdict(signal) for signal in names.signals],
+        "signals_sizes": {"input_bytes": names.input_bytes, "output_bytes": names.output_bytes},
+        "signals_problem": None if hello is None else mismatch(names, hello),
+    }
 
 
 async def _stops(request: web.Request) -> web.Response:
@@ -205,7 +212,8 @@ async def _send_views(ws: web.WebSocketResponse, transport: asyncio.Transport, s
     sent = None
     while not ws.closed:
         # Without the age, which changes all the time. The session replaces these and never changes them.
-        content = (session.connection, _boot(session.hello), session.revision, session.saved_revision, session.state)
+        content = (session.connection, _boot(session.hello), session.revision, session.saved_revision, session.state,
+                   session.standing)
         if content == sent:
             await asyncio.sleep(LOOK_SECONDS)
             continue
@@ -225,7 +233,7 @@ def _view(session: Session) -> str:
     received = session.state_received
     return json.dumps({
         "type": "view", "connection": asdict(session.connection), "boot": _boot(session.hello),
-        "stops": session.revision, "saved": session.saved_revision,
+        "stops": session.revision, "standing": session.standing, "saved": session.saved_revision,
         "age_ms": None if received is None else int((time.monotonic() - received) * 1000),
         "state": session.state,
     })

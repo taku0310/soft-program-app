@@ -63,8 +63,15 @@ class RealPlcs:
             raise
 
     def stop_all(self) -> None:
+        """All of them, also after one that did not end in time."""
+        late = []
         for name in list(self._running):
-            self.stop(name)
+            try:
+                self.stop(name)
+            except subprocess.TimeoutExpired as error:
+                late.append(error)
+        if late:
+            raise late[0]
 
     def once(self, name: str) -> list[dict]:
         """hello, the stops and the state of now. Fails if the PLC does not scan."""

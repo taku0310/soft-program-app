@@ -16,7 +16,7 @@ from functools import partial
 from itertools import takewhile
 from pathlib import Path
 
-from .clips import KEY, check_clip, covered, covers, decode, encode, trim
+from .clips import KEY, check_clip, covered, covers, decode, encode, trim, with_times_of
 
 HOME_VARIABLE = "SOFTPLC_TOOL_HOME"
 _KEY = re.compile(KEY)
@@ -255,6 +255,12 @@ class Keeper:
             return clip
         return stored.clip()
 
+    def timed(self, key: str, clip: dict) -> dict:
+        """The clip with what the file knows of the time of day."""
+        with self._wake:
+            stored = self._stored.get(key)
+        return clip if stored is None or "clock" not in clip else with_times_of(clip, stored.clip())
+
     def save(self, clip: dict) -> None:
         with self._wake:
             if self._archive is not None and clip["key"] not in self._deleted:
@@ -379,7 +385,7 @@ class Keeper:
                 with suppress(FileNotFoundError):
                     stored = self._read(key)
             if stored is None or self._replaces(clip, stored):
-                small = trim(clip, self._archive.max_events)
+                small = trim(clip if stored is None else with_times_of(clip, stored.clip()), self._archive.max_events)
                 new = replace(self._pack(small), own=True)
                 if stored is None or new.packed != stored.packed:
                     self._archive.save(small)

@@ -43,7 +43,9 @@ function treeItems({ machine }) {
 
 function signalsLabel(machine) {
   if (!machine) return "信号名";
-  if (machine.signals_problem) return `信号名：使えません。${machine.signals_problem}`;
+  // Names that do not fit the PLC of now can still fit a record.
+  const what = machine.signals_sizes ? "今のPLCには使えません" : "使えません";
+  if (machine.signals_problem) return `信号名：${what}。${machine.signals_problem}`;
   return machine.signals.length ? `信号名 ${machine.signals.length}件` : "信号名：なし";
 }
 
@@ -93,6 +95,7 @@ class Store {
   #stopsRevision = null;  // that of `stops`
   #savedRevision = null;  // of what is saved, as the newest view says
   #machineBoot;           // the boot the machine was last asked for
+  #standing = null;       // the key of the stop the PLC is in now, as the newest view says
   #newest = null;         // {boot, scan} of the newest scan so far, and when it arrived by both clocks
   #askMachine = new Question("/api/machine", (answer) => {
     this.machine = answer;
@@ -129,6 +132,7 @@ class Store {
       for (const [key, { status }] of this.#records) if (status === "missing") this.#records.delete(key);
     }
     if (reconnected || this.#revision !== view.stops || this.#savedRevision !== view.saved) this.#askStops.ask();
+    this.#standing = view.standing;
     this.#revision = view.stops;
     this.#savedRevision = view.saved;
     this.changed();
@@ -197,35 +201,23 @@ class Store {
     return this.machine && this.machine.boot === this.boot ? this.machine.hello : null;
   }
 
-  /** Whether `stops` is older than the state. */
-  get stopsPending() {
-    return this.#stopsRevision !== this.#revision;
-  }
-
   /** The stop the Monitor view shows: the chosen one, else that of now, else null.
    *
    * {key, item, record, current}: item is from the history and record from its clip, each null until it is there.
-   * Only the newest stop of a PLC that is still stopped is current.
+   * key is null while the state says "stopped" and the tool has not heard of that stop yet.
    */
   shownStop() {
-    const now = this.#currentStop();
-    if (this.chosen !== null && !this.#following) {
-      const item = this.stops.find((each) => each.key === this.chosen) ?? null;
-      return { key: this.chosen, item, record: this.#records.get(this.chosen) ?? null, current: now?.key === this.chosen };
-    }
-    if (this.state?.diag.state !== "stopped") return null;
-    return { key: now?.key ?? null, item: now, record: this.#records.get(now?.key) ?? null, current: true };
+    const now = this.currentKey;
+    const isChosen = this.chosen !== null && !this.#following;
+    if (!isChosen && now === null && this.state?.diag.state !== "stopped") return null;
+    const key = isChosen ? this.chosen : now;
+    return { key, item: this.stops.find((each) => each.key === key) ?? null, record: this.#records.get(key) ?? null,
+      current: key === now };
   }
 
-  /** The key of the stop the PLC is in now, whatever the page shows. */
+  /** The key of the stop the PLC is in now, whatever the page shows. Only the tool can tell. */
   get currentKey() {
-    return this.#currentStop()?.key ?? null;
-  }
-
-  #currentStop() {
-    const [item] = this.stops;
-    const isNow = this.state?.diag.state === "stopped" && !this.stopsPending && item?.current && item.boot === this.boot;
-    return isNow ? item : null;
+    return this.#standing;
   }
 
   /** Opens a stop in the Replay view, at the moment of the stop. */

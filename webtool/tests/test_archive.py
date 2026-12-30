@@ -14,7 +14,7 @@ import pytest
 from softplc_tool.archive import Archive, archive_folder
 from softplc_tool.clips import trim
 from softplc_tool.session import Session
-from test_session import KEY, RUN, A, B, event, events, hello, ranges, state, stop, us
+from test_session import KEY, RUN, A, B, asleep, event, events, hello, ranges, state, stop, us
 
 BEFORE_US, AFTER_US = 10_000_000, 5_000_000
 
@@ -245,7 +245,7 @@ def test_history_survives_the_tool(folder, opened):
     clip = first.clip(KEY, BEFORE_US, AFTER_US)
     close(first)
     session = opened()
-    assert session.stops() == [{"key": KEY, "wall_us": 7_002_000, "step": "移動", "causes": ["時間切れ"], "boot": A,
+    assert session.stops() == [{"key": KEY, "wall_us": 27_000_000, "step": "移動", "causes": ["時間切れ"], "boot": A,
                                 "current": False, "saved": True, "deleted": False}]
     assert session.clip(KEY, BEFORE_US, AFTER_US) == clip
     assert session.clip(KEY, 0, 0) == clip
@@ -299,6 +299,66 @@ def test_fuller_live_record_replaces_the_file(folder, opened):
     session = opened(*RUN)
     assert ranges(session.clip(KEY, BEFORE_US, AFTER_US)) == [(1000, 2500)]
     until(lambda: saved_ranges(folder) == [(1000, 2500)])
+
+
+def test_file_of_other_sizes_is_replaced(folder, opened):
+    """Nothing is wrong with it, but it says nothing about the images of this PLC."""
+    other = small_clip()
+    other["hello"]["input_bytes"] = 3
+    other["stop"]["i"] = "000000"
+    other["segments"][0]["base"]["i"] = [0, 0, 0]
+    Archive(folder).save(other)
+    session = opened(*RUN)
+    close(session)
+    assert session.archive_status()["problem"] is None
+    assert saved(folder)["hello"]["input_bytes"] == 2
+    assert saved_ranges(folder) == [(1000, 2500)]
+
+
+# The computer slept between the scans 2010 and 2100.
+SLEPT = [*RUN[:6], *asleep(state(2100, "0300", name="stopped"), state(2600, "0300", name="stopped"),
+                           state(2610, "0300", name="stopped"))]
+CLOCK = [[100_000_000, 7_000_000], [120_100_000, 27_100_000], [121_000_000, 7_228_000_000]]
+
+
+def test_clock_is_saved(folder, opened):
+    session = opened(*SLEPT)
+    clip = session.clip(KEY, BEFORE_US, AFTER_US)
+    assert clip["clock"] == CLOCK
+    close(session)
+    assert saved(folder)["clock"] == CLOCK
+    assert opened().clip(KEY, 0, 0) == clip
+
+
+def test_file_without_a_clock_can_be_read(folder):
+    Archive(folder).save(small_clip())
+    [clip], damaged = Archive(folder).load()
+    assert ("clock" in clip, damaged) == (False, 0)
+
+
+def test_what_the_file_knows_of_the_clock_is_kept(folder, opened):
+    """The tool is opened again, and all it hears of now is the start, the stop and what came after the sleep."""
+    close(opened(*SLEPT))
+    later = asleep(state(2600, "0300", name="stopped"), state(2610, "0300", name="stopped"))
+    session = opened(*RUN[:2], *RUN[3:5], *later)
+    until(lambda: session.stops()[0]["saved"])
+    for before_us in (BEFORE_US, 30_000_000):
+        assert [each for each in CLOCK if each not in session.clip(KEY, before_us, AFTER_US)["clock"]] == []
+    close(session)
+    assert [each for each in CLOCK if each not in saved(folder)["clock"]] == []
+
+
+def test_file_of_before_a_sleep_tells_that_its_clock_was_steady(folder, opened):
+    """It has no clock of its own, as nothing had happened. Only the start, long before, is on the other side."""
+    lines = [hello(), *asleep(*RUN[1:])]
+    lines[0]["start_wall_us"] = 7_207_000_000
+    close(opened(*lines))
+    assert "clock" not in saved(folder)
+    lines[0]["start_wall_us"] = 7_000_000
+    session = opened(*lines[:2], *lines[3:])
+    until(lambda: session.stops()[0]["saved"])
+    # From the start of the record on, the time is known.
+    assert [110_000_000, 7_217_000_000] in session.clip(KEY, BEFORE_US, AFTER_US)["clock"]
 
 
 def test_same_record_is_not_written_again(folder, opened, monkeypatch):
@@ -452,6 +512,12 @@ def damage(change) -> str:
     damage(lambda clip: clip["segments"][0]["events"].append(event(6, 1501, "x", 0, 1, 0))),
     damage(lambda clip: clip["segments"][0]["events"].append([6, 1501])),
     damage(lambda clip: clip["segments"][0]["events"].append(event(6, 1501, [], 0, 1, 0))),
+    damage(lambda clip: clip.update(clock=None)),
+    damage(lambda clip: clip.update(clock=[5])),
+    damage(lambda clip: clip.update(clock=[[1, 2, 3]])),
+    damage(lambda clip: clip.update(clock=[[1, -2]])),
+    damage(lambda clip: clip.update(clock=[[1, "2"]])),
+    damage(lambda clip: clip.update(clock=[[5, 2], [5, 3]])),
 ], ids=map(str, itertools.count()))
 def test_file_of_a_strange_shape(folder, text):
     folder.mkdir(parents=True)
@@ -575,7 +641,8 @@ def test_only_the_newest_are_tried_again(folder, opened, monkeypatch):
         patch.setattr(Archive, "save", full)
         for serial in range(1, 7):
             feed(session, stop(serial, 10 * serial))
-            until(lambda number=serial: number in tried)
+            # Not only tried: until it waits with the others, the next one would not take it along.
+            until(lambda number=serial: f"{A}-{number}" in session._keeper._failed)
         tried.clear()
         feed(session, stop(7, 70))
         until(lambda: 7 in tried)

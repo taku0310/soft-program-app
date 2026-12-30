@@ -244,6 +244,39 @@ async def test_waiting_is_not_restarted(fake_docker, tmp_path, line, kind):
         assert run.kind == kind
 
 
+@pytest.mark.parametrize(("lines", "kinds"), [
+    ([WAITING], ["no_trace"]), ([STALLED], ["stalled"]), ([HELLO, STALLED], ["live", "stalled"]),
+], ids=["waiting", "stalled", "hello_stalled"])
+async def test_long_silence_is_tried_again(fake_docker, tmp_path, monkeypatch, lines, kinds):
+    """The connection can be dead without an end. What is shown stays, as the new exec says the same."""
+    monkeypatch.setattr(watcher, "QUIET_SECONDS", 0.6, raising=False)
+    monkeypatch.setattr(watcher, "NO_TRACE_SECONDS", 0.2)
+    monkeypatch.setattr(watcher, "RETRY_SECONDS", 0.05)
+    fake_docker.lines(*lines)
+    async with running(tmp_path) as run:
+        await run.until(lambda: len(fake_docker.calls("exec")) >= 4)
+        assert run.lines[:2 * len(lines)] == 2 * lines
+    assert [c.kind for c in run.connections] == kinds
+
+
+@pytest.mark.parametrize("first", [WAITING, STALLED])
+@pytest.mark.parametrize(("container", "kind"), [("running", "live"), ("exited", "stopped")])
+async def test_news_after_a_long_silence(fake_docker, tmp_path, monkeypatch, first, container, kind):
+    monkeypatch.setattr(watcher, "QUIET_SECONDS", 0.6, raising=False)
+    monkeypatch.setattr(watcher, "NO_TRACE_SECONDS", 0.2)
+    fake_docker.lines(first)
+    async with running(tmp_path) as run:
+        await run.until(lambda: run.connections)
+        fake_docker.set(container=container)
+        fake_docker.lines(HELLO, STATE)
+        await run.until(lambda: run.kind == kind)
+    assert [c.kind for c in run.connections] == ["no_trace" if first is WAITING else "stalled", kind]
+
+
+async def test_length_of_the_long_silence():
+    assert watcher.QUIET_SECONDS == 60
+
+
 async def test_waiting_that_ends_soon_is_not_told(fake_docker, tmp_path, monkeypatch):
     monkeypatch.setattr(watcher, "NO_TRACE_SECONDS", 0.5)
     fake_docker.lines(WAITING, STATE)

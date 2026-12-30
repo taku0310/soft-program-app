@@ -12,6 +12,8 @@ from .docker import Compose, DockerError, close_process
 # How long softplc-watch may say nothing before it is started again.
 FIRST_LINE_SECONDS = 10.0
 SILENCE_SECONDS = 5.0
+# After "waiting" or "stalled" it is silent until something changes. But so is a connection that has died.
+QUIET_SECONDS = 60.0
 NO_TRACE_SECONDS = 3.0
 RETRY_SECONDS = 1.0
 STDERR_BYTES = 8192
@@ -20,7 +22,6 @@ STDERR_BYTES = 8192
 _EXIT_NOT_FOUND = 127
 _EXIT_INCOMPATIBLE = 5
 _LIVE_TYPES = ("hello", "events", "stop", "state")
-# After these it says nothing until something changes.
 _QUIET_TYPES = ("waiting", "stalled")
 # The "v" of the lines this tool understands.
 _LINE_VERSION = 1
@@ -66,13 +67,26 @@ def explain_exit(code: int, stderr: str, error_reason: str | None, container: st
     return replace(_CONNECTING, detail=detail)
 
 
-def _said_by(kind: object, other_version: bool) -> Connection | None:
+def _said_by(kind: object, other_version: bool, was_stalled: bool) -> Connection | None:
     """What a line says about the connection at once, if anything."""
     if other_version:
         return _INCOMPATIBLE
     if kind == "stalled":
         return _STALLED
+    # Of a PLC that does not scan, a new softplc-watch still tells what there is before it says "stalled" again.
+    if was_stalled and kind != "state":
+        return None
     return _LIVE if kind in _LIVE_TYPES else None
+
+
+@dataclass
+class _Heard:
+    """What one softplc-watch said, up to its end or until it was given up."""
+
+    error_reason: str | None = None
+    other_version: bool = False  # in any of its lines
+    spoke: bool = False
+    quiet: bool = False  # it was given up after a silence that may have been right
 
 
 class _Deadlines:
@@ -80,17 +94,18 @@ class _Deadlines:
 
     def __init__(self) -> None:
         self._clock = asyncio.get_running_loop().time
-        self._silence: float | None = FIRST_LINE_SECONDS
-        self.silent_at: float | None = None
+        self._silence = FIRST_LINE_SECONDS
+        self.quiet = False  # nothing need be written now
         self.no_trace_at: float | None = None
         self.restart()
 
     def restart(self) -> None:
         """Something was written: the silence starts again."""
-        self.silent_at = None if self._silence is None else self._clock() + self._silence
+        self.silent_at = self._clock() + self._silence
 
     def heard(self, kind: object, other_version: bool) -> None:
-        self._silence = None if kind in _QUIET_TYPES else SILENCE_SECONDS
+        self.quiet = kind in _QUIET_TYPES
+        self._silence = QUIET_SECONDS if self.quiet else SILENCE_SECONDS
         self.restart()
         if other_version or kind in _LIVE_TYPES or kind == "stalled":
             self.no_trace_at = None
@@ -98,8 +113,8 @@ class _Deadlines:
             # A PLC that is just starting says so too, so not at once.
             self.no_trace_at = self._clock() + NO_TRACE_SECONDS
 
-    def next(self) -> float | None:
-        return min((at for at in (self.silent_at, self.no_trace_at) if at is not None), default=None)
+    def next(self) -> float:
+        return self.silent_at if self.no_trace_at is None else min(self.silent_at, self.no_trace_at)
 
     def no_trace_is_next(self) -> bool:
         return self.no_trace_at is not None and self.no_trace_at == self.next()
@@ -127,7 +142,7 @@ class Watcher:
             process = await self._compose.open_watch()
         except OSError as error:
             return _cannot_start(error)
-        code, stderr, error_reason, other_version = await self._follow(process)
+        code, stderr, heard = await self._follow(process)
         try:
             container = await self._compose.container_state()
         except DockerError as error:
@@ -136,22 +151,25 @@ class Watcher:
             return Connection("docker_error", "Dockerを使えません", detail="\n".join(said) or None)
         except OSError as error:
             return _cannot_start(error)
-        connection = explain_exit(code, stderr, error_reason, container)
+        connection = explain_exit(code, stderr, heard.error_reason, container)
         # The same PLC will write the same again: "connecting" in between would only make the page flicker.
-        if other_version and container == "running" and connection.kind == "connecting":
+        if heard.other_version and container == "running" and connection.kind == "connecting":
             return _INCOMPATIBLE
+        if heard.quiet and connection.kind == "connecting":
+            return self._connection or connection  # until the next one says something else
         if connection.command is None:
             return connection
         return replace(connection, command=connection.command.replace("<service>", self._compose.service))
 
-    async def _follow(self, process: asyncio.subprocess.Process) -> tuple[int, str, str | None, bool]:
+    async def _follow(self, process: asyncio.subprocess.Process) -> tuple[int, str, _Heard]:
         tail = bytearray()
         # Read all along: a full pipe would block softplc-watch.
         draining = asyncio.create_task(_keep_tail(process.stderr, tail))
         try:
-            error_reason, other_version = await self._read(process.stdout)
+            heard = await self._read(process.stdout)
             # Closing and asking `ps` can take seconds, in which nothing on the page is current.
-            if self._connection in (_LIVE, _STALLED):
+            # But what is shown since a long silence stays until there is something else to say.
+            if self._connection in (_LIVE, _STALLED) and heard.spoke and not heard.quiet:
                 self._tell(_CONNECTING)
         finally:
             try:
@@ -160,44 +178,42 @@ class Watcher:
                 # Its pipe has ended by now, unless something is badly wrong.
                 await asyncio.wait([draining], timeout=1.0)
                 draining.cancel()
-        return process.returncode, tail.decode(errors="replace"), error_reason, other_version
+        return process.returncode, tail.decode(errors="replace"), heard
 
-    async def _read(self, stdout: asyncio.StreamReader) -> tuple[str | None, bool]:
-        """Passes lines on until the output ends or goes silent.
-
-        Returns the reason of an error line, and whether any line was of another version.
-        """
+    async def _read(self, stdout: asyncio.StreamReader) -> _Heard:
+        """Passes lines on until the output ends or goes silent."""
         deadlines = _Deadlines()
-        error_reason = None
-        other_version = False
+        heard = _Heard()
         while True:
             try:
                 async with asyncio.timeout_at(deadlines.next()):
                     raw = await stdout.readline()
                 if not raw:
-                    return error_reason, other_version
+                    return heard
                 line = json.loads(raw)
                 if not isinstance(line, dict):
                     raise ValueError("not an object")
             except TimeoutError:
                 if not deadlines.no_trace_is_next():
-                    return error_reason, other_version
+                    heard.quiet = deadlines.quiet
+                    return heard
                 deadlines.no_trace_at = None
                 self._tell(_NO_TRACE)
                 continue
             except OSError:  # the pipe broke
-                return error_reason, other_version
+                return heard
             except (ValueError, RecursionError) as error:  # also a line over the limit
                 self._warn(error)
                 deadlines.restart()
                 continue
+            heard.spoke = True
             kind = line.get("type")
             if kind == "error":
-                error_reason = line.get("reason")
+                heard.error_reason = line.get("reason")
             # Once seen, nothing else this exec writes can be taken at its word.
-            other_version = other_version or line.get("v") != _LINE_VERSION
-            deadlines.heard(kind, other_version)
-            if said := _said_by(kind, other_version):
+            heard.other_version = heard.other_version or line.get("v") != _LINE_VERSION
+            deadlines.heard(kind, heard.other_version)
+            if said := _said_by(kind, heard.other_version, self._connection == _STALLED):
                 self._tell(said)
             self._on_line(line)
 

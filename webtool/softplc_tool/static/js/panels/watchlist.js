@@ -85,20 +85,26 @@ function isChosen(signal) {
 }
 
 /** The named signals, or without names every byte in use, and then the addresses that were added. */
-function signalsOf({ machine }, { recording, hello }) {
+function signalsOf({ machine }, source) {
   if (!machine) return [];
-  const names = !recording?.clip || sameSizes(hello, machine.hello) ? machine.signals : [];
+  const plc = plcOf(machine, source);
+  const names = namesFit(machine, plc) ? machine.signals : [];
   const named = names.map((signal, at) => ({ ...signal, address: formatAddress(signal), at }));
-  const listed = named.length ? named : everyByte(recording?.clip ? hello : machine.hello);
+  const listed = named.length ? named : everyByte(plc);
   const added = chosen.added.map((address) => ({ ...parseAddress(address), address, name: "番地指定", desc: "", added: true }));
   // Two names can share an address, and a program can get its names while the page is open.
   return [...listed, ...added].map((signal) => ({ ...signal,
     key: `${signal.address}/${signal.name}/${signal.added ? "added" : signal.at}` }));
 }
 
-/** The names belong to the PLC that is connected now. In a record of other sizes they may mean something else. */
-function sameSizes(one, other) {
-  return Boolean(one && other) && one.input_bytes === other.input_bytes && one.output_bytes === other.output_bytes;
+/** The hello of the PLC the signals are of: that of the record, else the connected one. null if there is none. */
+function plcOf(machine, { recording, hello }) {
+  return recording?.clip ? hello : machine.hello;
+}
+
+/** With other sizes the names may mean something else. Without a PLC there is no value that could be the wrong one. */
+function namesFit({ signals_sizes: sizes }, plc) {
+  return !plc || (sizes !== null && sizes.input_bytes === plc.input_bytes && sizes.output_bytes === plc.output_bytes);
 }
 
 function everyByte(hello) {
@@ -110,13 +116,16 @@ function everyByte(hello) {
   return [...bytes("I", hello.input_bytes), ...bytes("Q", hello.output_bytes)];
 }
 
-function reasonForAddresses({ machine }, { recording, hello }) {
+function reasonForAddresses({ machine }, source) {
   if (!machine) return null;
-  if (!machine.signals.length) return machine.signals_problem ?? "信号名がないので、番地で出しています";
-  if (!recording?.clip || sameSizes(hello, machine.hello)) return null;
-  const sizes = (of) => `入力 ${of.input_bytes} バイト・出力 ${of.output_bytes} バイト`;
-  const now = machine.hello ? `今のPLC（${sizes(machine.hello)}）と違う` : "今のPLCと同じかわからない";
-  return `この記録は${sizes(hello)}のPLCのものです。${now}ので、信号名を使わず番地で出しています`;
+  const { signals, signals_sizes: sizes, signals_problem: problem } = machine;
+  const none = "信号名がないので、番地で出しています";
+  if (!sizes) return problem ?? none;
+  if (namesFit(machine, plcOf(machine, source))) return signals.length ? null : none;
+  if (!source.recording?.clip) return problem;
+  const text = (of) => `入力 ${of.input_bytes} バイト・出力 ${of.output_bytes} バイト`;
+  return `この記録は${text(source.hello)}のPLCのものです。信号名ファイル（${text(sizes)}）と違うので、` +
+    "信号名を使わず番地で出しています";
 }
 
 function visible(signals) {

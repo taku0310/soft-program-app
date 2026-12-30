@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import json
+import re
 import shutil
 import signal
 import socket
@@ -118,6 +119,7 @@ async def test_machine_before_and_after_hello(tmp_path):
         assert before["name"] == "試験設備"
         assert before["id"].startswith("test-line-")
         assert (before["boot"], before["hello"], before["signals_problem"]) == (None, None, None)
+        assert before["signals_sizes"] == {"input_bytes": 3, "output_bytes": 2}
         assert before["signals"] == [
             {"area": "I", "byte": 1, "bit": 0, "name": "IN_A", "desc": "入力A"},
             {"area": "Q", "byte": 1, "bit": 7, "name": "OUT_B", "desc": "出力B"},
@@ -130,10 +132,13 @@ async def test_machine_before_and_after_hello(tmp_path):
 
 
 async def test_signals_problem(tmp_path):
+    """The names are still told, as they may fit a record. By the sizes the page keeps them from the values of now."""
     folder = folder_of_machine(tmp_path)
     async with serving(folder, recorded_session()) as server:
         _, machine = await server.get("/api/machine")
-    assert machine["signals"] == []
+    assert [signal["name"] for signal in machine["signals"]] == ["IN_A", "OUT_B"]
+    assert machine["signals_sizes"] == {"input_bytes": 3, "output_bytes": 2}
+    assert (machine["hello"]["input_bytes"], machine["hello"]["output_bytes"]) == (32, 32)
     assert machine["signals_problem"] == (
         "信号名ファイルは入力 3 バイト・出力 2 バイトですが、"
         "動いているPLCは入力 32 バイト・出力 32 バイトです。信号名ファイルを作り直してください。"
@@ -145,7 +150,7 @@ async def test_unreadable_signal_file_is_a_problem_without_a_plc(tmp_path):
     (folder / "signals.json").write_text("{")
     async with serving(folder) as server:
         _, machine = await server.get("/api/machine")
-    assert machine["signals"] == []
+    assert (machine["signals"], machine["signals_sizes"]) == ([], None)
     assert "JSON として読めません" in machine["signals_problem"]
 
 
@@ -155,7 +160,7 @@ async def test_machine_without_a_signal_file(tmp_path):
     toml.write_text("".join(line for line in toml.read_text().splitlines(True) if not line.startswith("signals")))
     async with serving(folder, recorded_session()) as server:
         _, machine = await server.get("/api/machine")
-    assert (machine["signals"], machine["signals_problem"]) == ([], None)
+    assert (machine["signals"], machine["signals_sizes"], machine["signals_problem"]) == ([], None, None)
 
 
 async def test_stops_and_clips(tmp_path):
@@ -232,6 +237,14 @@ async def test_static_stays_inside(tmp_path):
         for path in ("/static/../server.py", "/static/%2e%2e/server.py", "/static/..%2fserver.py"):
             request = f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nConnection: close\r\n\r\n"
             assert (await raw_exchange(server.port, request)).split()[1] == b"404", path
+
+
+async def test_icon(tmp_path):
+    async with serving(folder_of_machine(tmp_path)) as server:
+        _, page = await server.get("/")
+        [address] = re.findall(r'<link rel="icon" [^>]*href="([^"]+)"', page)
+        async with server.client.get(server.url + address) as response:
+            assert (response.status, response.content_type) == (200, "image/svg+xml")
 
 
 # --- Host, Origin and headers ---
@@ -312,10 +325,18 @@ async def test_first_view_and_only_changes(tmp_path):
         assert await next_view(ws) == {
             "type": "view",
             "connection": {"kind": "connecting", "message": "PLCにつないでいます", "command": None, "detail": None},
-            "boot": None, "stops": 0, "saved": 1, "age_ms": None, "state": None,
+            "boot": None, "stops": 0, "standing": None, "saved": 1, "age_ms": None, "state": None,
         }
         with pytest.raises(TimeoutError):
             await next_view(ws, 0.6)
+
+
+async def test_view_tells_the_stop_of_now(tmp_path):
+    async with serving(folder_of_machine(tmp_path), recorded_session()) as server, server.ws() as ws:
+        view = await next_view(ws)
+        assert (view["standing"], view["state"]["diag"]["state"]) == (KEY, "stopped")
+        server.session.feed(state(1000))  # running
+        assert (await next_view(ws))["standing"] is None
 
 
 async def test_view_rate(tmp_path):

@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from operator import itemgetter
 
 # The numbers "state" events carry for the names "state" lines carry.
-_STATE_NUMBERS = {"none": 0, "wait_link": 1, "running": 2, "stopped": 3}
-_IMAGE_BYTES_MAX = 65536  # an offset has 16 bits
-_BYTE_VALUES = 256
-_EVENT_FIELDS = 8
-_SCAN, _US = 1, 2  # where an event has them
+STATE_NUMBERS = {"none": 0, "wait_link": 1, "running": 2, "stopped": 3}
+IMAGE_BYTES_MAX = 65536  # an offset has 16 bits
+BYTE_VALUES = 256
+EVENT_FIELDS = 8
+SCAN, US = 1, 2  # where an event has them
 
 # State lines come ten times a second for hours. For the time of a scan without changes, one a second is enough.
 _MARK_SPACING_US = 1_000_000
@@ -72,8 +72,8 @@ class _Segment:
         self.reach(point)
 
     def append(self, event: list) -> None:
-        scan, key = event[_SCAN], (event[3], event[4])
-        if self._since_snapshot >= _SNAPSHOT_EVENTS and self.events and self.events[-1][_SCAN] < scan:
+        scan, key = event[SCAN], (event[3], event[4])
+        if self._since_snapshot >= _SNAPSHOT_EVENTS and self.events and self.events[-1][SCAN] < scan:
             self._snapshots.append((scan, dict(self.changed)))
             self._since_snapshot = 0
         self._since_snapshot += 1
@@ -105,7 +105,7 @@ class _Segment:
 
     def end_at(self, point: _Point) -> None:
         self.last = point
-        del self.events[bisect_right(self.events, point[0], key=itemgetter(_SCAN)):]
+        del self.events[bisect_right(self.events, point[0], key=itemgetter(SCAN)):]
         for key, scan in self._told.items():
             if scan > point[0]:
                 self.base[key] = None
@@ -114,19 +114,19 @@ class _Segment:
         dropped = self.events[:count]
         self.base.update(_values_after(dropped))
         del self.events[:count]
-        self.first = (dropped[-1][_SCAN], dropped[-1][_US])
+        self.first = (dropped[-1][SCAN], dropped[-1][US])
         # One of the first scan itself would undo the part of it that is in the base now.
         self._snapshots = [snapshot for snapshot in self._snapshots if snapshot[0] > self.first[0]]
 
     def cut(self, first: _Point, last: _Point) -> dict:
         """The part between two scans of this segment, both included, for the page."""
-        start = bisect_left(self.events, first[0], key=itemgetter(_SCAN))
+        start = bisect_left(self.events, first[0], key=itemgetter(SCAN))
         values, done = dict(self.base), 0
         at = bisect_right(self._snapshots, first[0], key=itemgetter(0))
         if at:
             scan, changed = self._snapshots[at - 1]
             values.update(changed)
-            done = bisect_left(self.events, scan, key=itemgetter(_SCAN))
+            done = bisect_left(self.events, scan, key=itemgetter(SCAN))
         values.update(_values_after(self.events[done:start]))
         return {
             "from_scan": first[0], "to_scan": last[0], "from_us": first[1], "to_us": last[1],
@@ -135,7 +135,7 @@ class _Segment:
                 "q": [value for (kind, _), value in values.items() if kind == "Q"],
                 "step": values["step", 0], "state": values["state", 0],
             },
-            "events": self.events[start:bisect_right(self.events, last[0], key=itemgetter(_SCAN))],
+            "events": self.events[start:bisect_right(self.events, last[0], key=itemgetter(SCAN))],
         }
 
 
@@ -144,8 +144,8 @@ class Timeline:
 
     def __init__(self, hello: dict, max_events: int = 100_000) -> None:
         self._sizes = {
-            "I": whole(hello.get("input_bytes"), "input_bytes", _IMAGE_BYTES_MAX + 1),
-            "Q": whole(hello.get("output_bytes"), "output_bytes", _IMAGE_BYTES_MAX + 1),
+            "I": whole(hello.get("input_bytes"), "input_bytes", IMAGE_BYTES_MAX + 1),
+            "Q": whole(hello.get("output_bytes"), "output_bytes", IMAGE_BYTES_MAX + 1),
         }
         self._max_events = max_events
         self._seq = 0  # of the newest event
@@ -223,12 +223,12 @@ class Timeline:
         return dict.fromkeys([*keys, ("step", 0), ("state", 0)], value)
 
     def _add_event(self, item: object) -> None:
-        if not isinstance(item, list) or len(item) < _EVENT_FIELDS:
+        if not isinstance(item, list) or len(item) < EVENT_FIELDS:
             raise BadLine("bad event")
         seq = whole(item[0], "event number")
         if seq <= self._seq:
             return
-        point = (whole(item[_SCAN], "event scan"), whole(item[_US], "event time"))
+        point = (whole(item[SCAN], "event scan"), whole(item[US], "event time"))
         kept = self._is_kept(item)
         segment = self._segments[-1]
         if segment.last_event is not None and (point[0] < segment.last_event[0] or point[1] < segment.last_event[1]):
@@ -248,7 +248,7 @@ class Timeline:
         kind = item[3]
         if kind in ("I", "Q"):
             whole(item[4], "event offset", self._sizes[kind])
-            limit = _BYTE_VALUES
+            limit = BYTE_VALUES
         elif kind in ("step", "state"):
             whole(item[4], "event offset", 1)
             limit = None
@@ -292,7 +292,7 @@ class Timeline:
         """The scans with a known time on both sides of a scan (axis 0) or a time (axis 1) inside the segment."""
         below, above = [], []
         ends = (segment.first, segment.last)
-        for points, column in ((ends, axis), (self._marks, axis), (segment.events, axis + _SCAN)):
+        for points, column in ((ends, axis), (self._marks, axis), (segment.events, axis + SCAN)):
             at = find(points, value, key=itemgetter(column))
             scan = column - axis
             if at > 0:
@@ -323,7 +323,7 @@ class Timeline:
         values["step", 0] = whole(diag.get("step"), "step")
         state = diag.get("state")
         if isinstance(state, str):
-            values["state", 0] = _STATE_NUMBERS.get(state)
+            values["state", 0] = STATE_NUMBERS.get(state)
         else:  # a state without a name comes as its number
             values["state", 0] = whole(state, "state")
         return _Sample(whole(line.get("scan"), "scan"), whole(line.get("mono_us"), "mono_us"), values)

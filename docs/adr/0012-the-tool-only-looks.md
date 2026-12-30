@@ -47,7 +47,8 @@ What this costs:
   empties its trace, and the changes the tool holds are in memory. Only the
   stops are saved, each with the 10 s before and 5 s after it, and only those
   the tool saw or found in the trace: the PLC keeps the last 32. What happened
-  between two stops cannot be looked at later.
+  between two stops can be looked at only while the tool and the PLC keep
+  running, and no further back than an hour.
 * **There is no authentication, so it listens on `127.0.0.1` only**, and there
   is no option to change that. Looking from another machine is not possible.
   Because other sites are open in the same browser, `Host` is checked on every

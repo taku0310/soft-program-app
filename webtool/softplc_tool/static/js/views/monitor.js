@@ -75,7 +75,7 @@ function drawHeadline(kind, which, title, stale) {
 // --- a stop ---
 
 function drawStop(store, stop) {
-  const { item, record, current } = stop;
+  const { key, record, current } = stop;
   const { step, causes, wallUs } = summary(store, stop);
   const label = store.stale ? "最後に届いた状態" : "今の停止";
   const title = step === NO_STEP ? "止まりました（工程なし）" : `工程「${step}」で止まりました`;
@@ -85,14 +85,34 @@ function drawStop(store, stop) {
     together: causes.length > 1 ? "同時に起きた原因（順番はわかりません）" : null,
   };
   if (record?.status === "ready") return { causes, ...drawRecord(store, record, current, notes) };
-  const none = record?.status === "missing" || (current && !item && !store.stopsPending);
-  notes.wait = none ? "止まった瞬間の記録はありません" : "停止の記録を読み込んでいます";
+  if (key === null) {
+    notes.wait = "止まった瞬間の記録はまだありません";
+    return { notes, causes, section: drawConditionsOfNow(store) };
+  }
+  notes.wait = record?.status === "missing" ? "止まった瞬間の記録はありません" : "停止の記録を読み込んでいます";
   return { notes, causes };
+}
+
+/** The conditions as the state tells them, while nothing is known of the moment of the stop. */
+function drawConditionsOfNow(store) {
+  const { state, hello } = store;
+  const conds = hello ? matchConditions(state, null, hello.conds) : [];
+  const heads = parts.conditions.tHead.rows[0].cells;
+  [heads[2].hidden, heads[3].hidden] = [true, false];
+  // They are not marked: what keeps the PLC from going on now need not be what stopped it.
+  drawConditions(parts.conditions, conds, false, (row, { atStop: now }) => {
+    clearCell(row.cells[2]);
+    [row.cells[2].hidden, row.cells[3].hidden] = [true, false];
+    drawCell(row.cells[3], now, marksOf(store));
+  });
+  return conds.length ? "conditions" : null;
 }
 
 /** What is known of a stop at once: from its record, else from the history, else from the state of now. */
 function summary({ state, hello }, { item, record }) {
-  const line = record?.status === "ready" ? record.stop : item ? null : state;
+  // The line of a stop can come before the state that shows it.
+  const stopped = state?.diag.state === "stopped" ? state : null;
+  const line = record?.status === "ready" ? record.stop : item ? null : stopped;
   const names = record?.status === "ready" ? record.hello : hello;
   if (line && names) {
     return { step: stepName(names, line.diag.step), wallUs: line === state ? null : line.wall_us,
@@ -178,8 +198,10 @@ export function makeConditionsOfStop(id) {
 
 /** marks are those of the values of now, or null to leave these out. */
 export function drawConditionsOfStop(table, conds, marks) {
-  table.tHead.rows[0].cells[3].hidden = !marks;
+  const heads = table.tHead.rows[0].cells;
+  [heads[2].hidden, heads[3].hidden] = [false, !marks];
   drawConditions(table, conds, true, (row, cond) => {
+    row.cells[2].hidden = false;
     drawCell(row.cells[2], cond.atStop);
     row.cells[3].hidden = !marks;
     if (marks) drawCell(row.cells[3], cond.now, marks);

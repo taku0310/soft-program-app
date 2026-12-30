@@ -237,6 +237,82 @@ def test_estimated_time(tool, page):
     expect(page.locator("#moment-time")).to_have_text(re.compile("^[^約]*13:42:07.070$"))
 
 
+def expect_time(page, scan: int, time: str) -> None:
+    """The text without the date, which is there unless the test runs on that day."""
+    go_to(page, scan)
+    expect(page.locator("#moment-time")).to_have_text(re.compile(rf"^{time}$"))
+
+
+def expect_both_sides_of_the_sleep(page) -> None:
+    expect_time(page, 17, r"(12/30 )?13:42:07\.070")
+    expect_time(page, 41, r"(12/30 )?13:42:07\.310")
+    expect_time(page, 45, r"約(12/30 )?13:42:07\.350")
+    expect_time(page, 60, "時刻は不明")
+    expect(page.locator("#moment")).to_have_text("停止の 約0.19秒後")
+    expect_time(page, 72, r"(12/30 )?15:42:07\.620")
+    expect(page.locator("#moment")).to_have_text("停止の 0.31秒後")
+    expect_time(page, 80, r"約(12/30 )?15:42:07\.700")
+
+
+def test_time_of_day_after_a_sleep(tool, page):
+    """The PLC's clock stood still for 2 hours between the scans 51 and 71."""
+    tool.plc.begin()
+    tool.plc.tick(16)
+    tool.plc.set(q=b"\x01\x00")  # at 17
+    tool.plc.stop(41)
+    tool.plc.tick(10)
+    tool.plc.move_clock(2)
+    tool.plc.tick(20)
+    tool.plc.set(i=AFTER)  # at 72
+    tool.plc.tick(10)
+    show(tool, page, run=False)
+    open_stop(page)
+    expect(page.locator("#slider")).to_have_attribute("max", "82")
+    expect_both_sides_of_the_sleep(page)
+    # From the file, when the PLC is gone.
+    tool.plc.tick(600)
+    expect(page.locator("#slider")).to_have_attribute("max", "541")
+    expect(page.locator("#history tbody tr")).to_contain_text("保存済み")
+    tool.stop()
+    tool.docker.set(container="exited")
+    tool.start()
+    page.reload()
+    open_stop(page)
+    expect_both_sides_of_the_sleep(page)
+
+
+def test_time_of_day_after_a_sleep_without_a_stop(tool, page):
+    tool.plc.begin()
+    tool.plc.tick(20)
+    tool.plc.move_clock(2)
+    tool.plc.tick(20)
+    show(tool, page, run=False)
+    mode(page, "リプレイ").click()
+    expect_time(page, 40, r"約?(12/30 )?15:42:07\.300")
+    expect_time(page, 10, r"約(12/30 )?13:42:07\.000")
+    expect_time(page, 30, "時刻は不明")
+
+
+@pytest.mark.parametrize(("clock", "us", "expected"), [
+    (None, 500, 9_500), (None, 2_000, 11_000),  # only the pair of the stop
+    ([[0, 9_000], [5_000_000, 5_609_000]], 2_500_500, 2_809_500),  # a drift of 0.6 s: between its two ends
+    ([[0, 9_000], [5_000_000, 9_009_000]], 1_000, 10_000),
+    ([[0, 9_000], [5_000_000, 9_009_000]], 1_001, None),  # a jump: known up to the stop, and from the next line on
+    ([[0, 9_000], [5_000_000, 9_009_000]], 5_000_000, 9_009_000),
+    ([[0, 9_000], [5_000_000, 9_009_000]], 6_000_000, 10_009_000),
+    ([[500, 9_500], [5_000_000, 9_009_000]], 499, None),  # what was before is not known any more
+])
+def test_time_of_day_between_two_lines(tool, page, clock, us, expected):
+    """The stop is at 1,000 us, which is 10,000 us by the time of day."""
+    tool.start()
+    page.goto(tool.url)
+    found = page.evaluate("""async ([clock, us]) => {
+      const { timeOfDay } = await import("/static/js/model.js");
+      return timeOfDay(clock ?? undefined, { us: 1000, wallUs: 10000 }, us);
+    }""", [clock, us])
+    assert found == expected
+
+
 # --- not live ---
 
 
@@ -566,7 +642,8 @@ def test_stop_that_is_listed_before_the_view_knows_the_plc(tool, page):
                 socket.send(message)
                 return
             if not held:
-                socket.send(json.dumps({**json.loads(message), "boot": None, "stops": 0, "state": None, "age_ms": None}))
+                socket.send(json.dumps({**json.loads(message), "boot": None, "stops": 0, "standing": None,
+                                        "state": None, "age_ms": None}))
             held.append(message)
 
         server.on_message(pass_on)
@@ -845,3 +922,9 @@ def test_history_shows_another_year(tool, page):
     page.clock.set_fixed_time("2027-01-04T12:00:00+09:00")
     show(tool, page)
     expect(page.locator("#history tbody tr td").first).to_have_text("2026/12/30 13:42:07.310")
+    lines = page.locator("#history tbody tr td").first.evaluate("""cell => {
+      const text = document.createRange();
+      text.selectNodeContents(cell.querySelector("button").firstChild);
+      return new Set([...text.getClientRects()].map(box => box.top)).size;
+    }""")
+    assert lines == 1

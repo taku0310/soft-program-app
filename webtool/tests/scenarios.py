@@ -69,6 +69,7 @@ class Plc:
         with self._lock:
             self.scan = 0
             self._seq = self._serial = 0
+            self._moved_us = 0
             self.now = {"i": bytes(3), "q": bytes(2), "io_fault_run": 0, "diag": diag("none"), **state}
             self._told = {"I": bytes(len(self.now["i"])), "Q": bytes(len(self.now["q"])), "step": 0, "state": 0}
             if first:
@@ -101,8 +102,20 @@ class Plc:
         with self._lock:
             self.scan = self.scan + 1 if scan is None else scan
             self.now.update({"diag": STOPPED, **state})
-            self._serial += 1
-            self.write({**self._line("stop"), "serial": self._serial}, *self._events(), self._line("state"))
+            self.write(self._stop_line(), *self._events(), self._line("state"))
+
+    def stop_after_the_stops_were_read(self, **state) -> dict:
+        """Stops while softplc-watch is between reading the stops and the state. Returns the line that is still to come."""
+        with self._lock:
+            self.scan += 1
+            self.now.update({"diag": STOPPED, **state})
+            self.write(*self._events(), self._line("state"))
+            return self._stop_line()
+
+    def move_clock(self, hours: float) -> None:
+        """The time of day jumps, as after the computer slept. The PLC's own clock does not."""
+        with self._lock:
+            self._moved_us += int(hours * 3_600_000_000)
 
     def lose(self, scans: int, events: int = 5, **state) -> None:
         """Changes that are overwritten before anyone reads them. The next event shows the hole."""
@@ -128,10 +141,15 @@ class Plc:
         while not self._ended.wait(0.1):
             self.tick()
 
+    def _stop_line(self) -> dict:
+        self._serial += 1
+        return {**self._line("stop"), "serial": self._serial}
+
     def _line(self, kind: str) -> dict:
         at = self.scan * CYCLE_US
         return {
-            "v": 1, "type": kind, "scan": self.scan, "mono_us": START_MONO_US + at, "wall_us": START_WALL_US + at,
+            "v": 1, "type": kind, "scan": self.scan, "mono_us": START_MONO_US + at,
+            "wall_us": START_WALL_US + at + self._moved_us,
             **self.now, "i": self.now["i"].hex(), "q": self.now["q"].hex(),
             "stats": {"scans": self.scan + 1, "overruns": 0, "io_faults": 0, "last_scan_us": 900,
                       "max_scan_us": 5200, "last_jitter_us": 57, "max_jitter_us": 121},

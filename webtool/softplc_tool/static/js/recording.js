@@ -2,7 +2,8 @@
 // The record someone looks back at: gets it from the tool, and knows which scan is looked at.
 
 import {
-  changeFrom, formatDistance, formatTime, imageAt, imageOfStop, isRecorded, timeOfScan,
+  changeFrom, formatDistance, formatTime, imageAt, imageOfStop, isRecorded, timeOfDay,
+  timeOfScan,
 } from "./model.js";
 
 const RETRY_MS = 1000;
@@ -26,7 +27,7 @@ export class Recording {
   #tool;
   #dropped = false;
   #refreshing = false;
-  #clock = null;    // {us, wallUs}: the same moment by the clock of the PLC and as time of day
+  #known = null;    // {us, wallUs}: the same moment by the clock of the PLC and as time of day
   #takenAt = 0;
 
   /** key is that of a stop, or null for the newest scans. tool is {getJson, changed, boot(), clock()}. */
@@ -79,7 +80,8 @@ export class Recording {
     const { clip, scan, anchor } = this;
     const { us, exact } = timeOfScan(clip, scan);
     const about = exact ? "" : "約";
-    const time = this.#clock ? about + formatTime((this.#clock.wallUs + us - this.#clock.us) / 1000) : "時刻は不明";
+    const wallUs = this.#known && timeOfDay(clip.clock, this.#known, us);
+    const time = wallUs === null ? "時刻は不明" : about + formatTime(wallUs / 1000);
     if (scan === anchor) return { label: clip.stop ? "止まった瞬間" : "最新の記録", time };
     const distance = formatDistance(Math.abs(us - timeOfScan(clip, anchor).us), clip.hello.cycle_us);
     return { label: `${clip.stop ? "停止" : "最新の記録"}の ${about}${distance}${scan < anchor ? "前" : "後"}`, time };
@@ -143,7 +145,7 @@ export class Recording {
       this.scan = this.anchor;
       this.#takenAt = performance.now();
       const { stop, hello } = clip;
-      this.#clock = stop ? { us: stop.mono_us, wallUs: stop.wall_us } : this.#tool.clock(hello.boot);
+      this.#known = stop ? { us: stop.mono_us, wallUs: stop.wall_us } : this.#tool.clock(hello.boot);
     }
     this.#lookForOlder();
     this.#tool.changed();

@@ -3,10 +3,12 @@
 
 import logging
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .archive import Archive, Keeper
-from .timeline import BadLine, Timeline, whole
+from .clock import Clock
+from .timeline import SCAN, STATE_NUMBERS, BadLine, Timeline, whole
 from .watcher import Connection
 
 MAX_STOPS = 200
@@ -17,23 +19,28 @@ KEPT_AFTER_US = 5_000_000
 # Not the settings and devices: a clip may be written to a file.
 _CLIP_HELLO = ("boot", "cycle_us", "input_bytes", "output_bytes", "steps", "conds", "causes")
 _STATUS_TYPES = ("waiting", "error")  # these are for the Watcher
+_KIND, _AFTER = 3, 7  # where an event has them
 _log = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Run:
     """One start of the PLC."""
 
     hello: dict  # the part that goes into a clip
     timeline: Timeline
+    clock: Clock
+    ran_at: int = -1  # the newest scan that is known not to be of a stop
 
     @property
     def boot(self) -> str:
         return self.hello["boot"]
 
     def clip(self, key: str | None, stop: dict | None, from_us: int, to_us: int) -> dict:
-        return {"v": 1, "key": key, "hello": self.hello, "stop": stop,
+        clip = {"v": 1, "key": key, "hello": self.hello, "stop": stop,
                 "segments": self.timeline.window(from_us, to_us)}
+        clock = self.clock.between(from_us, to_us)
+        return clip if clock is None else {**clip, "clock": clock}
 
 
 @dataclass
@@ -78,11 +85,25 @@ class Session:
         """
         boot = self._run.boot if self._run else None
         saved, deleted = self._keeper.items()
-        hidden = deleted - {self._standing()}
+        hidden = deleted - {self.standing}
         items = {**saved, **{key: stop.item for key, stop in self._stops.items()}}
         stops = [{**item, "current": item["boot"] == boot, "saved": key in saved, "deleted": key in deleted}
                  for key, item in items.items() if key not in hidden]
         return sorted(stops, key=_age_order, reverse=True)
+
+    @property
+    def standing(self) -> str | None:
+        """The key of the stop the PLC is in now.
+
+        None also while the state says "stopped" but the line of that stop is still to come: an older stop, after
+        which the PLC went on, is not the one. The line can come before the state, too. Without any state the PLC
+        does not scan, so it stands nowhere.
+        """
+        if self._run is None or self.state is None:
+            return None
+        own = [stop for stop in self._stops.values() if stop.item["boot"] == self._run.boot]
+        newest = max(own, key=lambda stop: stop.line["serial"], default=None)
+        return newest.item["key"] if newest and newest.line["scan"] > self._run.ran_at else None
 
     @property
     def saved_revision(self) -> int:
@@ -98,12 +119,12 @@ class Session:
 
     def clip(self, key: str, before_us: int, after_us: int) -> dict | None:
         """The record around a stop. That of an earlier PLC, or one that is only saved, has a fixed range."""
-        if key in self._keeper.items()[1] and key != self._standing():
+        if key in self._keeper.items()[1] and key != self.standing:
             return None
         stop = self._stops.get(key)
         if stop is None or stop.kept is not None:
             return self._keeper.fuller(key, stop and stop.kept)
-        clip = self._clip_now(key, stop, before_us, after_us)
+        clip = self._keeper.timed(key, self._clip_now(key, stop, before_us, after_us))
         # The PLC may have dropped the changes around the stop since it was saved.
         is_saved_range = (before_us, after_us) == (KEPT_BEFORE_US, KEPT_AFTER_US)
         return self._keeper.fuller(key, clip) if is_saved_range else clip
@@ -148,19 +169,6 @@ class Session:
         stop = self._stops[key]
         return stop.kept or self._clip_now(key, stop, KEPT_BEFORE_US, KEPT_AFTER_US)
 
-    def _standing(self) -> str | None:
-        """The stop the PLC is in now. Its line can come before the state that shows it."""
-        if self._run is None:
-            return None
-        own = [stop for stop in self._stops.values() if stop.item["boot"] == self._run.boot]
-        if not own:
-            return None
-        newest = max(own, key=lambda stop: stop.line["serial"])
-        if self.state is not None and self.state["scan"] >= newest.line["scan"] \
-                and self.state["diag"].get("state") != "stopped":
-            return None
-        return newest.item["key"]
-
     def _save_what_followed(self, now_us: int | None) -> None:
         """Saves the stops again once the PLC has gone on for long enough, or has ended (None).
 
@@ -189,9 +197,16 @@ class Session:
             raise BadLine("no usable hello before it")
         elif kind == "events":
             self._run.timeline.add_events(line.get("items"), line.get("lost"))
+            # It can have gone on for less than the time between two states.
+            self._note_running(item[SCAN] for item in line["items"]
+                               if item[_KIND] == "state" and item[_AFTER] != STATE_NUMBERS["stopped"])
         elif kind == "state":
-            _check_diag(line)
+            diag = _check_diag(line)
+            whole(line.get("wall_us"), "wall_us")
             self._run.timeline.add_state(line)
+            self._run.clock.note(line["mono_us"], line["wall_us"])
+            if diag["state"] != "stopped":
+                self._note_running([line["scan"]])
             self.state, self.state_received = line, time.monotonic()
             self._save_what_followed(line["mono_us"])
         elif kind == "stop":
@@ -199,6 +214,9 @@ class Session:
         else:  # stalled: written where the state would be, so the events before it are complete
             self._run.timeline.prove()
             self._save_what_followed(None)
+
+    def _note_running(self, scans: Iterable[int]) -> None:
+        self._run.ran_at = max((self._run.ran_at, *scans))
 
     def _take_hello(self, line: dict) -> None:
         try:
@@ -232,6 +250,7 @@ class Session:
         if key in self._stops:
             return
         run.timeline.add_state(line)
+        run.clock.note(line["mono_us"], line["wall_us"])
         self._stops[key] = _Stop(_describe(run.hello, line), line)
         if len(self._stops) > MAX_STOPS:
             oldest = next(iter(self._stops))
@@ -251,7 +270,7 @@ def _new_run(hello: dict) -> _Run:
     for name in ("steps", "conds", "causes"):
         if not isinstance(hello.get(name), list):
             raise BadLine(f"bad {name}")
-    return _Run({name: hello.get(name) for name in _CLIP_HELLO}, Timeline(hello))
+    return _Run({name: hello.get(name) for name in _CLIP_HELLO}, Timeline(hello), Clock(hello))
 
 
 def _check_diag(line: dict) -> dict:

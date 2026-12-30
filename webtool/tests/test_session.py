@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import copy
+import itertools
 import json
 import logging
 
@@ -18,7 +19,7 @@ def us(scan: int) -> int:
 
 def hello(boot: str = A, step: str = "移動") -> dict:
     return {
-        "v": 1, "type": "hello", "instance": "probe", "boot": boot, "start_mono_us": START, "start_wall_us": 1,
+        "v": 1, "type": "hello", "instance": "probe", "boot": boot, "start_mono_us": START, "start_wall_us": 7_000_000,
         "cycle_us": 10_000, "input_bytes": 2, "output_bytes": 1, "vars": [],
         "steps": [{"id": 3, "name": step, "limit_us": 0}],
         "conds": [{"id": 1, "name": "確認", "required": "ON"}],
@@ -28,7 +29,7 @@ def hello(boot: str = A, step: str = "移動") -> dict:
 
 
 def scan_line(scan: int, i: str, step: int, name: str, causes: list[int]) -> dict:
-    return {"scan": scan, "mono_us": us(scan), "wall_us": 7_000_000 + scan, "i": i, "q": "00", "io_fault_run": 0,
+    return {"scan": scan, "mono_us": us(scan), "wall_us": 7_000_000 + scan * 10_000, "i": i, "q": "00", "io_fault_run": 0,
             "stats": {}, "diag": {"state": name, "step": step, "in_step_us": 0, "conds": [], "causes": causes}}
 
 
@@ -46,6 +47,12 @@ def events(*items: list, lost: int = 0) -> dict:
 
 def event(seq: int, scan: int, kind: object, offset: int, before: int, after: int) -> list:
     return [seq, scan, us(scan), kind, offset, 1, before, after]
+
+
+def asleep(*lines: dict, hours: float = 2) -> list[dict]:
+    """The same after the computer slept: the PLC's clock stood still, and the time of day went on."""
+    return [{**line, "wall_us": line["wall_us"] + int(hours * 3_600_000_000)} if "wall_us" in line else line
+            for line in lines]
 
 
 # Runs from scan 0, stops at 2000, and is watched up to 3000.
@@ -75,7 +82,7 @@ def ranges(clip: dict) -> list[tuple[int, int]]:
 def test_stops_and_clip():
     session = fed(*RUN)
     assert session.stops() == [
-        {"key": KEY, "wall_us": 7_002_000, "step": "移動", "causes": ["時間切れ"], "boot": A, "current": True,
+        {"key": KEY, "wall_us": 27_000_000, "step": "移動", "causes": ["時間切れ"], "boot": A, "current": True,
          "saved": False, "deleted": False}]
     clip = session.clip(KEY, 10_000_000, 5_000_000)
     assert list(clip) == ["v", "key", "hello", "stop", "segments"]
@@ -287,3 +294,97 @@ def test_waiting_proves_nothing():
 def test_stop_without_a_step():
     session = fed(hello(), stop(1, 10, step=0))
     assert session.stops()[0]["step"] == "工程なし"
+
+
+# --- the stop the PLC is standing in ---
+
+
+def standing_after(*lines: dict) -> list[str | None]:
+    session, seen = Session(), []
+    for line in lines:
+        session.feed(copy.deepcopy(line))
+        seen.append(session.standing)
+    return seen
+
+
+def test_standing():
+    assert standing_after(*RUN) == [None, None, None, KEY, KEY, KEY, KEY]
+    assert standing_after(*RUN, state(3010, "0300"), state(3050, "0300", name="stopped"), stop(2, 3040, "0300"),
+                          state(3060, "0300", name="stopped"))[7:] == [None, None, f"{A}-2", f"{A}-2"]
+    # The same lines again after a new connection, and then another PLC.
+    assert standing_after(*RUN, state(3010, "0300"), *RUN[:4], state(3020, "0300", name="stopped"), hello(B))[7:] == [
+        None, None, None, None, None, None, None]
+    assert standing_after(*RUN, *RUN[:6], hello(B))[7:] == [KEY, KEY, KEY, KEY, KEY, KEY, None]
+
+
+def test_stop_that_was_over_before_its_line_came():
+    assert standing_after(*RUN, state(3010, "0300"), stop(2, 3005, "0300"))[7:] == [None, None]
+
+
+def test_only_the_events_show_that_the_plc_went_on():
+    """It ran for less than the time between two states."""
+    went_on = events(event(6, 3003, "state", 0, 3, 2), event(7, 3006, "state", 0, 2, 3))
+    assert standing_after(*RUN, went_on, state(3007, "0300", name="stopped"), stop(2, 3006, "0300"))[7:] == [
+        None, None, f"{A}-2"]
+
+
+def test_deleted_stop_does_not_come_back_with_the_next():
+    """The state of the next stop is here before its line."""
+    session = fed(*RUN)
+    session.delete(KEY)
+    session.feed(state(3010, "0300"))
+    assert session.stops() == []
+    session.feed(state(3050, "0300", name="stopped"))
+    assert (session.stops(), session.clip(KEY, 0, 0)) == ([], None)
+
+
+# --- the time of day ---
+
+
+def test_clock_that_was_moved_inside_a_record():
+    session = fed(*RUN[:6], *asleep(state(2100, "0300", name="stopped"), state(3000, "0300", name="stopped")))
+    clock = [[100_000_000, 7_000_000], [120_100_000, 27_100_000], [121_000_000, 7_228_000_000]]
+    clip = session.clip(KEY, 10_000_000, 5_000_000)
+    assert list(clip) == ["v", "key", "hello", "stop", "segments", "clock"]
+    assert clip["clock"] == clock
+    assert session.recent(15_000_000)["clock"] == clock
+    # Not where it was steady.
+    assert "clock" not in session.clip(KEY, 10_000_000, 0)
+    assert "clock" not in session.recent(5_000_000)
+
+
+def test_clock_that_was_moved_back():
+    session = fed(*RUN[:6], *asleep(state(2100, "0300", name="stopped"), hours=-0.001))
+    assert session.clip(KEY, 0, 5_000_000)["clock"][1:] == [[120_100_000, 27_100_000], [121_000_000, 24_400_000]]
+
+
+def test_sleep_before_the_first_line():
+    """The tool was opened later: only the start of the PLC tells that something is wrong before the stop."""
+    session = fed(hello(), *asleep(stop(1, 2000)))
+    assert session.clip(KEY, 10_000_000, 0)["clock"] == [[100_000_000, 7_000_000], [120_000_000, 7_227_000_000]]
+
+
+BEGIN = [hello(), events(event(1, 0, "step", 0, 0, 3), event(2, 0, "state", 0, 0, 2))]
+
+
+def test_slow_drift_is_no_jump():
+    """0.1 s in each second, 6 s in all."""
+    lines = [changed(state(number * 100), wall_us=7_000_000 + number * 1_100_000) for number in range(1, 61)]
+    clock = fed(*BEGIN, *lines).recent(60_000_000)["clock"]
+    apart = [wall - mono for mono, wall in clock]
+    assert 5_000_000 < apart[-1] - apart[0]
+    assert max(after - before for before, after in itertools.pairwise(apart)) <= 1_000_000
+
+
+def test_points_of_the_clock_are_limited():
+    lines = [line for number in range(1, 1500) for line in asleep(state(number * 10), hours=number % 2)]
+    clock = fed(*BEGIN, *lines).recent(3_600_000_000)["clock"]
+    assert len(clock) == 1000
+    assert clock[-1] == [us(14_990), 3_756_900_000]
+    assert clock[0][0] > us(0)
+
+
+@pytest.mark.parametrize("wall_us", [None, "1", -5])
+def test_start_without_a_time_of_day(wall_us):
+    session = fed(changed(hello(), start_wall_us=wall_us), *RUN[1:])
+    assert "clock" not in session.clip(KEY, 10_000_000, 5_000_000)

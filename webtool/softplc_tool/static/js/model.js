@@ -129,6 +129,27 @@ export function formatTime(ms) {
   return `${year}${time.getMonth() + 1}/${time.getDate()} ${clock}`;
 }
 
+// So much, and no jump: less can be slow drift. clock.py has the same limit.
+const JUMP_US = 1_000_000;
+
+/** The time of day at a time of the PLC's clock, which stands still while the computer sleeps. null: unknown.
+ *
+ * clock are the [us, wallUs] of the clip, which are only there if the two moved against each other. {us, wallUs} is
+ * one more such pair, which holds everywhere without them.
+ */
+export function timeOfDay(clock, { us: knownUs, wallUs }, us) {
+  if (!clock) return wallUs + us - knownUs;
+  const points = [...clock.filter(([at]) => at !== knownUs), [knownUs, wallUs]].sort((a, b) => a[0] - b[0]);
+  const count = countUpTo(points.map(([at]) => at), us);
+  if (!count) return null;
+  const [[from, wall], next] = [points[count - 1], points[count]];
+  if (from === us || !next) return wall + us - from;
+  const moved = next[1] - next[0] - (wall - from);
+  // Nobody knows when between the two lines it jumped.
+  if (Math.abs(moved) > JUMP_US) return null;
+  return wall + us - from + Math.round(moved * (us - from) / (next[0] - from));
+}
+
 export function formatAge(ms) {
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}秒前`;
   return ms < 3_600_000 ? `${Math.floor(ms / 60_000)}分前` : `${Math.floor(ms / 3_600_000)}時間前`;

@@ -133,6 +133,8 @@ jobs:
 
   images:
     runs-on: ubuntu-latest
+    # Four image builds, two of them with a real stack. A container that hangs has to fail.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
