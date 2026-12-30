@@ -126,6 +126,28 @@ times of the runtime statistics.
 
 See [ADR 0011](adr/0011-trace-is-observation-only.md).
 
+### The browser tool
+
+`webtool/` shows the record in a browser. It is a Python program on the user's
+own machine, not part of the PLC or of any image.
+
+```
+┌──────────────── container ────────────────┐   ┌────────── the user's machine ───────────┐
+│                                           │   │                                         │
+│  PLC core ──▶ trace region ──▶ softplc-   │   │  softplc_tool ── HTTP, WebSocket ──▶    │
+│                                watch ─────┼───┼─▶    │           127.0.0.1     browser  │
+│                                           │   │      └──▶ ~/.softplc-tool (the stops)   │
+└───────────────────────────────────────────┘   └─────────────────────────────────────────┘
+                              JSON lines, through `docker compose exec -T`
+```
+
+The tool rebuilds the values at any recorded scan from the changes in those
+lines, and saves the time around each stop, because the trace is gone after a
+restart of the PLC. Nothing goes back to the PLC. `softplc-watch` ends when its
+standard input closes, so none is left behind even if the tool is killed.
+
+See [ADR 0012](adr/0012-the-tool-only-looks.md).
+
 ## Failsafe
 
 Selectable per adapter through `AdapterCaps`, because neither answer is right

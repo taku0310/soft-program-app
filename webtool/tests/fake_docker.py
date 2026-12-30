@@ -3,7 +3,10 @@
 
 Every call reads scenario.json in that folder again:
   container  state that `ps` reports, or null for no container
-  watch      "lines" (streams lines.jsonl), "missing", "hang", "escape" or "real" (not yet)
+  watch      "lines" (streams lines.jsonl), "missing", "hang", "escape", or "real" for the softplc-watch
+             of a built softplc
+  program, instance   for "real": the path of softplc-watch, and which PLC it reads
+  copy       for "real": a file that also gets every line
   daemon     "up" or "down"
   ps         "hang" to make `ps` never answer, "escape" the same with a descendant that left the
              process group and keeps the output open, "orphan" to exit while a child keeps it open,
@@ -113,6 +116,19 @@ def follow(file) -> None:
             time.sleep(0.01)
 
 
+def real_watch(scenario: dict) -> None:
+    command = [scenario["program"], "--until-stdin-closes", scenario["instance"]]
+    if not scenario.get("copy"):
+        os.execv(command[0], command)  # nothing in between that could add time
+    process = subprocess.Popen(command, stdout=subprocess.PIPE)
+    with open(scenario["copy"], "ab", buffering=0) as copy:
+        for line in process.stdout:
+            copy.write(line)
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+    sys.exit(process.wait())
+
+
 def watch(scenario: dict, service: str) -> None:
     if scenario["container"] == "restarting":
         fail(1, RESTARTING)
@@ -128,8 +144,10 @@ def watch(scenario: dict, service: str) -> None:
     if scenario["watch"] == "escape":
         leave_child(start_new_session=True)
         hang()
+    if scenario["watch"] == "real":
+        real_watch(scenario)
     if scenario["watch"] != "lines":
-        fail(2, f"fake docker: watch {scenario['watch']!r} is not implemented")
+        fail(2, f"fake docker: unknown watch {scenario['watch']!r}")
     stream_lines()
 
 

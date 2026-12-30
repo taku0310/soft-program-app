@@ -20,6 +20,22 @@ def pytest_runtest_setup(item):
         pytest.fail("set SOFTPLC_BUILD_DIR to the folder of a built softplc", pytrace=False)
 
 
+MEASURED = pytest.StashKey[list[str]]()
+
+
+@pytest.fixture
+def measured(request) -> list[str]:
+    """Lines for the end of the test run, which are shown also when all is well."""
+    return request.config.stash.setdefault(MEASURED, [])
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    if lines := config.stash.get(MEASURED, []):
+        terminalreporter.section("measured")
+        for line in lines:
+            terminalreporter.write_line(line)
+
+
 @pytest.fixture(autouse=True)
 def tool_home(tmp_path, monkeypatch) -> Path:
     """Where the tool saves stops, also when it is started as a process: never in the real home folder."""
@@ -71,13 +87,11 @@ def fake_docker(tmp_path, monkeypatch) -> FakeDocker:
     return FakeDocker(folder)
 
 
-class Tool:
-    """The tool as a process of its own, with a fake PLC behind the fake `docker`."""
+class ToolProcess:
+    """The tool as a process of its own."""
 
-    def __init__(self, folder: Path, docker: FakeDocker) -> None:
+    def __init__(self, folder: Path) -> None:
         self.folder = folder
-        self.docker = docker
-        self.plc = Plc(docker.folder / "lines.jsonl")
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
@@ -98,6 +112,12 @@ class Tool:
     def thaw(self) -> None:
         self._process.send_signal(signal.SIGCONT)
 
+    def kill(self) -> None:
+        """It gets no chance to end anything it started."""
+        self._process.kill()
+        self._process.communicate(timeout=10)
+        self._process = None
+
     def stop(self) -> None:
         if self._process:
             self.thaw()  # frozen, it could not end
@@ -106,12 +126,27 @@ class Tool:
             self._process = None
 
 
+class Tool(ToolProcess):
+    """With the fake `docker`, and a fake PLC behind it unless the test sets up another."""
+
+    def __init__(self, folder: Path, docker: FakeDocker) -> None:
+        super().__init__(folder)
+        self.docker = docker
+        self.plc = Plc(docker.folder / "lines.jsonl")
+
+
 @pytest.fixture
-def tool(tmp_path, fake_docker):
-    """Not started yet: the test first says what the PLC does."""
+def equipment_folder(tmp_path) -> Path:
+    """Its compose_dir is tmp_path / "repo"."""
     folder = tmp_path / "repo" / "machines" / "test-line"
     shutil.copytree(Path(__file__).parent / "data" / "equipment", folder)
-    tool = Tool(folder, fake_docker)
+    return folder
+
+
+@pytest.fixture
+def tool(equipment_folder, fake_docker):
+    """Not started yet: the test first says what the PLC does."""
+    tool = Tool(equipment_folder, fake_docker)
     yield tool
     tool.plc.pause()
     tool.stop()

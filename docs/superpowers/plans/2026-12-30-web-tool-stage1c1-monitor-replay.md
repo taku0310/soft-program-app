@@ -670,7 +670,7 @@ git commit -m "Keep the record of a stop after the PLC restarts"
 
 `toggle.c` は、43スキャンごとに `%QB0` を1増やすだけのプログラム（周期10ミリ秒なら430ミリ秒ごとで、ツールの200ミリ秒の周期とそろわない）。
 
-- [ ] **Step 1: 本物のPLCの試験を書く** — 偽の Docker の `real` が、`SOFTPLC_BUILD_DIR` の `softplc-watch` を動かす
+- [x] **Step 1: 本物のPLCの試験を書く** — 偽の Docker の `real` が、`SOFTPLC_BUILD_DIR` の `softplc-watch` を動かす
 
 | 試験 | 確かめること |
 |---|---|
@@ -679,13 +679,13 @@ git commit -m "Keep the record of a stop after the PLC restarts"
 | `test_replay_matches_the_plc` | 周期1ミリ秒で5秒動かし、届いたすべての `state` のスキャンで、復元した値が `state` の行と一致する |
 | `test_tool_does_not_disturb_the_plc` | ツールを `SIGSTOP` で3秒固め、`SIGKILL` する間、`scan` が進み続け、`overruns` が、同時に動かした比べる相手のPLCより増えない（1-A の試験と同じく10回までやり直す） |
 
-- [ ] **Step 2: 本物の Docker の試験を書く** — `softplc/all-in-one:ci` を `role = none`、`trace = on` で動かす一時的な `compose.yml` を作る。`test_live`（`live` になり値が動く）、`test_stop_and_start`（`docker compose stop` で `stopped`、`start` で5秒以内に `live`）、`test_killed_tool_leaves_nothing`（ツールを `SIGKILL` して5秒以内に、`docker compose top` に `softplc-watch` がない）、`test_crash_loop`（設定ファイルを壊して `restart` すると `crash_loop`）
-- [ ] **Step 3: CI に入れる** — `webtool` のジョブの Ubuntu で、Cのビルドのあと `SOFTPLC_BUILD_DIR="$PWD/build" pytest webtool -m plc`。`images` のジョブで `pytest webtool -m docker`
-- [ ] **Step 4: 文書を書く**
+- [x] **Step 2: 本物の Docker の試験を書く** — `softplc/all-in-one:ci` を `role = none`、`trace = on` で動かす一時的な `compose.yml` を作る。`test_live`（`live` になり値が動く）、`test_stop_and_start`（`docker compose stop` で `stopped`、`start` で5秒以内に `live`）、`test_killed_tool_leaves_nothing`（ツールを `SIGKILL` して5秒以内に、`docker compose top` に `softplc-watch` がない）、`test_crash_loop`（設定ファイルを壊して `restart` すると `crash_loop`）
+- [x] **Step 3: CI に入れる** — `webtool` のジョブの Ubuntu で、Cのビルドのあと `SOFTPLC_BUILD_DIR="$PWD/build" pytest webtool -m plc`。`images` のジョブで `pytest webtool -m docker`
+- [x] **Step 4: 文書を書く**
   - `webtool/README.md`: 何ができるか、起動のしかた、`plc-tool.toml` の書き方、つながらないときの表、同じPCからしか開けないこと。
   - `README.md` の「Watching a running PLC」から1段落で案内する。`docs/architecture.md` に図を1つ足す。
   - ADR 0012（今のADRと同じ見出しと英語）。決定: ツールはPLCの外、利用者のPCで動き、PLCの値を書かない。`softplc-watch` のJSONだけを約束とする。結果: Pythonが要る、PLCの再起動で記録が消える、認証がないので `127.0.0.1` だけ。
-- [ ] **Step 5: 全体を確かめる**
+- [x] **Step 5: 全体を確かめる**
 
 Run: `.venv/bin/ruff check webtool && .venv/bin/pytest webtool && SOFTPLC_BUILD_DIR="$PWD/build" .venv/bin/pytest webtool -m plc && ctest --test-dir build --output-on-failure && git diff origin/main --stat -- src include docker patches examples`
 Expected: すべて成功し、最後の `git diff` は何も出ない
@@ -696,6 +696,17 @@ Expected: すべて成功し、最後の `git diff` は何も出ない
 git add webtool docs README.md tests .github
 git commit -m "Check the tool against a real PLC and document it"
 ```
+
+計画からの変更（Task 7）:
+
+- `softplc_toggle_fixture` は、`webtool/tests/toggle_program/toggle.c` があるときだけ作る。Dockerfile は `webtool/` を写さずに `tests/CMakeLists.txt` を使うため、無条件に書くと、イメージが作れなくなる。
+- `test_replay_matches_the_plc` は、周期1ミリ秒のPLCを5,000スキャンで自分から終わらせ、最後まで届いた行をすべて比べる。値の復元には、画面の `model.js` の `imageAt` をそのまま使う。届いた行は、偽の `docker` がファイルにも写す（この試験だけ）。
+- `test_real_stop` では、停止のスキャンの値を、画面に出た文字と、変化から復元した値の両方で比べる。画面は停止の行の値を出すため。
+- `test_tool_does_not_disturb_the_plc` では、`overruns` のほかに、進んだスキャンの数も比べる（98%以上）。スキャンとスキャンの間で失った時間は、`overruns` に数えられないため。
+- `test_live` で動くことを確かめる値は、スキャン番号と時刻にした。イメージに入っている見本のプログラムは、入力がないと値が変わらないため。
+- 速さの測定値は、`pytest` の最後の「measured」に出す。成功したときもログに残すため。
+- CI の `webtool` のジョブに15分の時間切れを付けた。PLC本体は、試験に要る3つだけを作る。
+- `webtool/README.md` は日本語で書いた。このリポジトリの利用者向けの文書は英語だが、このツールの画面とエラーの文は日本語で、読む人も同じため。`README.md`、`docs/architecture.md`、ADR は英語のままにした。
 
 ---
 

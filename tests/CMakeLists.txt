@@ -98,6 +98,14 @@ set_tests_properties(test_trace_runtime PROPERTIES TIMEOUT 120)
 add_executable(softplc_watch_fixture ${SOFTPLC_APP_SRC} watch_program/stopper.c)
 target_link_libraries(softplc_watch_fixture PRIVATE ${SOFTPLC_ADAPTERS_LINK})
 
+# The same for the tests of the browser tool (pytest webtool -m plc), which need
+# an output that keeps changing. The image builds have no webtool directory.
+set(SOFTPLC_TOGGLE_SRC ${CMAKE_SOURCE_DIR}/webtool/tests/toggle_program/toggle.c)
+if(EXISTS ${SOFTPLC_TOGGLE_SRC})
+  add_executable(softplc_toggle_fixture ${SOFTPLC_APP_SRC} ${SOFTPLC_TOGGLE_SRC})
+  target_link_libraries(softplc_toggle_fixture PRIVATE ${SOFTPLC_ADAPTERS_LINK})
+endif()
+
 add_executable(test_softplc_watch test_softplc_watch.c test_proc.c)
 target_link_libraries(test_softplc_watch PRIVATE softplc_trace_reader)
 target_include_directories(test_softplc_watch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

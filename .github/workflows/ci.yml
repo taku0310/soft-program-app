@@ -96,6 +96,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # A test that hangs has to fail. All of it takes a few minutes.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -115,6 +117,19 @@ jobs:
 
       - name: Test
         run: pytest webtool
+
+      # The PLC needs Linux. The log ends with how long a change in the PLC
+      # took to reach the page.
+      - name: Build a PLC to test with
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S . -B build -DSOFTPLC_WITH_OPENER=OFF -DSOFTPLC_WERROR=ON
+          cmake --build build -j"$(nproc)" --target \
+            softplc-watch softplc_watch_fixture softplc_toggle_fixture
+
+      - name: Test with a real PLC
+        if: runner.os == 'Linux'
+        run: SOFTPLC_BUILD_DIR="$PWD/build" pytest webtool -m plc
 
   images:
     runs-on: ubuntu-latest
@@ -185,6 +200,16 @@ jobs:
           kill -KILL "$client"
           for _ in $(seq 40); do [ "$(watchers)" -eq 0 ] && break; sleep 0.25; done
           [ "$(watchers)" -eq 0 ]
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # No browser: these tests open no page.
+      - name: Test the browser tool with the all-in-one image
+        run: |
+          python -m pip install -e 'webtool[dev]'
+          pytest webtool -m docker
 
       # Configured entirely by mounted file, with no SOFTPLC_* in the
       # environment: the path a deployment that uses the file actually takes.
