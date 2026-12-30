@@ -127,7 +127,7 @@ class Watcher:
             process = await self._compose.open_watch()
         except OSError as error:
             return _cannot_start(error)
-        code, stderr, error_reason = await self._follow(process)
+        code, stderr, error_reason, other_version = await self._follow(process)
         try:
             container = await self._compose.container_state()
         except DockerError as error:
@@ -137,16 +137,19 @@ class Watcher:
         except OSError as error:
             return _cannot_start(error)
         connection = explain_exit(code, stderr, error_reason, container)
+        # The same PLC will write the same again: "connecting" in between would only make the page flicker.
+        if other_version and container == "running" and connection.kind == "connecting":
+            return _INCOMPATIBLE
         if connection.command is None:
             return connection
         return replace(connection, command=connection.command.replace("<service>", self._compose.service))
 
-    async def _follow(self, process: asyncio.subprocess.Process) -> tuple[int, str, str | None]:
+    async def _follow(self, process: asyncio.subprocess.Process) -> tuple[int, str, str | None, bool]:
         tail = bytearray()
         # Read all along: a full pipe would block softplc-watch.
         draining = asyncio.create_task(_keep_tail(process.stderr, tail))
         try:
-            error_reason = await self._read(process.stdout)
+            error_reason, other_version = await self._read(process.stdout)
             # Closing and asking `ps` can take seconds, in which nothing on the page is current.
             if self._connection in (_LIVE, _STALLED):
                 self._tell(_CONNECTING)
@@ -157,10 +160,13 @@ class Watcher:
                 # Its pipe has ended by now, unless something is badly wrong.
                 await asyncio.wait([draining], timeout=1.0)
                 draining.cancel()
-        return process.returncode, tail.decode(errors="replace"), error_reason
+        return process.returncode, tail.decode(errors="replace"), error_reason, other_version
 
-    async def _read(self, stdout: asyncio.StreamReader) -> str | None:
-        """Passes lines on until the output ends or goes silent. Returns the reason of an error line."""
+    async def _read(self, stdout: asyncio.StreamReader) -> tuple[str | None, bool]:
+        """Passes lines on until the output ends or goes silent.
+
+        Returns the reason of an error line, and whether any line was of another version.
+        """
         deadlines = _Deadlines()
         error_reason = None
         other_version = False
@@ -169,18 +175,18 @@ class Watcher:
                 async with asyncio.timeout_at(deadlines.next()):
                     raw = await stdout.readline()
                 if not raw:
-                    return error_reason
+                    return error_reason, other_version
                 line = json.loads(raw)
                 if not isinstance(line, dict):
                     raise ValueError("not an object")
             except TimeoutError:
                 if not deadlines.no_trace_is_next():
-                    return error_reason
+                    return error_reason, other_version
                 deadlines.no_trace_at = None
                 self._tell(_NO_TRACE)
                 continue
             except OSError:  # the pipe broke
-                return error_reason
+                return error_reason, other_version
             except (ValueError, RecursionError) as error:  # also a line over the limit
                 self._warn(error)
                 deadlines.restart()

@@ -399,12 +399,23 @@ async def test_another_version_after_live_stays_incompatible(fake_docker, tmp_pa
     assert [c.kind for c in run.connections] == ["live", "incompatible"]
 
 
-async def test_silence_after_another_version_is_restarted(fake_docker, tmp_path, monkeypatch):
+@pytest.mark.parametrize("end", [[], ["#exit 0"]], ids=["silence", "exit_0"])
+async def test_another_version_stays_incompatible_across_execs(fake_docker, tmp_path, monkeypatch, end):
     monkeypatch.setattr(watcher, "SILENCE_SECONDS", 0.5)
-    fake_docker.lines(STATE | {"v": 2})
+    monkeypatch.setattr(watcher, "RETRY_SECONDS", 0.1)
+    fake_docker.lines(STATE | {"v": 2}, *end)
     async with running(tmp_path) as run:
-        await run.until(lambda: len(fake_docker.calls("exec")) >= 2)
-    assert "live" not in [c.kind for c in run.connections]
+        await run.until(lambda: len(fake_docker.calls("exec")) >= 4)
+    assert [c.kind for c in run.connections] == ["incompatible"]
+
+
+async def test_another_version_does_not_hide_a_stopped_plc(fake_docker, tmp_path):
+    fake_docker.lines(STATE | {"v": 2}, "#sleep 0.3", "#exit 137")
+    async with running(tmp_path) as run:
+        await run.until(lambda: run.lines)
+        fake_docker.set(container="exited")
+        await run.until(lambda: run.kind == "stopped")
+    assert [c.kind for c in run.connections] == ["incompatible", "connecting", "stopped"]
 
 
 async def test_detail_keeps_the_error_of_ps(fake_docker, tmp_path):
