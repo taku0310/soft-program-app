@@ -265,6 +265,22 @@ function drawCenter(store) {
   VIEWS[store.view].update(store);
 }
 
+const said = new Set();
+
+/** One part that cannot be drawn must not keep the others from it. What it still shows is marked as old. */
+function drawPart({ name, draw, root }, store) {
+  let broken = false;
+  try {
+    draw(store);
+  } catch (error) {
+    broken = true;
+    const problem = `drawing ${name} failed: ${error}`;
+    if (!said.has(problem)) console.error(problem, error);
+    said.add(problem);
+  }
+  setAttribute(root, "data-broken", broken);
+}
+
 function start() {
   let waiting = false;
   const store = new Store(() => {
@@ -272,13 +288,21 @@ function start() {
     waiting = true;
     requestAnimationFrame(() => {
       waiting = false;
-      // First what says that values are old.
-      for (const draw of [statusbar.update, drawFrame, drawCenter, history.update, watchlist.update]) draw(store);
+      for (const part of parts) drawPart(part, store);
     });
   });
   statusbar.mount($("status"), $("notices"));
   history.mount($("history-body"), store);
   watchlist.mount($("right"), store);
+  // First what says that values are old: it needs nothing from the PLC that could be wrong.
+  const parts = [
+    { name: "stale", draw: statusbar.updateStale, root: $("notices") },
+    { name: "frame", draw: drawFrame, root: $("tree") },
+    { name: "center", draw: drawCenter, root: $("center") },
+    { name: "history", draw: history.update, root: $("history-body") },
+    { name: "watchlist", draw: watchlist.update, root: $("watch-body") },
+    { name: "status", draw: statusbar.update, root: $("status") },
+  ];
   connect(store);
   setInterval(() => store.changed(), LOOK_MS);
   store.changed();

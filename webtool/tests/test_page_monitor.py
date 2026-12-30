@@ -126,6 +126,39 @@ def test_past_stop(tool, page):
     expect(page.locator("#title")).to_have_text("運転中：工程「別の工程」")
 
 
+def test_past_stop_with_a_group_fills_the_table(tool, page):
+    group = [cond(1, "OFF", False, group=1), cond(3, "OFF", False, group=1)]
+    tool.plc.begin()
+    tool.plc.stop(41, diag={**STOPPED, "conds": group})
+    show(tool, page)
+    heading = page.locator("#conditions tr[data-group] td")
+    expect(heading).to_have_js_property("colSpan", 4)
+    page.locator("#history tbody tr").click()
+    tool.plc.set(diag=RUNNING)
+    expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
+    page.locator("#history tbody tr").click()
+    expect(page.locator("#which")).to_have_text("過去の停止")
+    expect(heading).to_have_js_property("colSpan", 3)
+    head, row = (page.locator(f"#conditions {part}").first.evaluate(
+        "row => [...row.cells].reduce((sum, cell) => sum + cell.getBoundingClientRect().width, 0)")
+        for part in ("thead tr", "tr[data-row]"))
+    table = page.locator("#conditions").evaluate("table => table.getBoundingClientRect().width")
+    assert abs(head - table) < 3 and abs(row - table) < 3
+
+
+def test_current_stop_stays_live(tool, page):
+    """Opening the stop of now is no step into the past, so there is no way back to offer."""
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page)
+    expect(page.locator("#which")).to_have_text("今の停止")
+    page.locator("#history tbody tr").click()
+    page.wait_for_timeout(300)
+    expect(page.get_by_role("button", name="今の値に戻る")).to_be_hidden()
+    tool.plc.set(diag=RUNNING)
+    expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
+
+
 def test_late_answer_is_dropped(tool, page):
     """The first answer about the stops comes after the second."""
     held = []
@@ -199,7 +232,16 @@ def test_frozen_health_byte(tool, page):
     expect(page.locator("#distrust")).to_contain_text("通信プロセスが応答していません")
     expect(page.locator("#status-io")).to_have_text("リモートI/O 応答なし（全 1台）")
     expect(page.locator("#watch [data-untrusted]")).to_have_count(1)  # not the output
+    marked = page.locator('#monitor [data-cell="now"][data-untrusted]')
+    expect(marked).to_have_text(["OFF", "接続中"])
+    tool.plc.stop()
+    expect(page.locator("#which")).to_have_text("今の停止")
+    expect(page.locator("#conditions [data-untrusted]")).to_have_text(["OFF", "接続中"])
+    expect(page.locator("#conditions tr[data-unmet] [data-cell=now]")).to_have_css(
+        "background-color", "rgb(224, 227, 231)")  # not the red of its row
+    expect(page.locator("#conditions [data-cell=at-stop][data-untrusted]")).to_have_count(0)
     tool.plc.set(io_fault_run=9)
+    expect(page.locator("#conditions [data-untrusted]")).to_have_count(0)
     expect(page.locator("#distrust")).to_be_hidden()
     expect(page.locator("#watch [data-untrusted]")).to_have_count(0)
 
@@ -290,6 +332,44 @@ def test_stale(tool, page):
     tool.plc.run()
     expect(page.locator("#stale")).to_be_hidden()
     assert value.get_attribute("data-stale") is None
+
+
+def test_tool_hangs(tool, page):
+    """The WebSocket stays open, so only the page's own clock can tell."""
+    closed = []
+    page.on("websocket", lambda socket: socket.on("close", closed.append))
+    tool.plc.begin()
+    show(tool, page)
+    value = watched(page, "%IX1.0")
+    expect(value).to_have_text("ON")
+    expect(page.locator("#stale")).to_be_hidden()
+    tool.freeze()
+    expect(page.locator("#stale")).to_be_visible(timeout=2500)
+    expect(value).to_have_attribute("data-stale", "")
+    assert closed == []
+    expect(page.locator("#connection")).to_be_hidden()
+    tool.plc.set(i=b"\x01\x00\x00")
+    tool.thaw()
+    expect(value).to_have_text("OFF")
+    expect(page.locator("#stale")).to_be_hidden()
+
+
+def test_one_broken_part_does_not_stop_the_others(tool, page):
+    """A hello without the list of devices, which several parts need."""
+    errors = []
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    tool.plc.begin(hello(devices=None))
+    tool.plc.stop(41)
+    show(tool, page)
+    expect(page.locator("#history tbody tr")).to_have_count(1)
+    expect(page.locator("#tree")).to_contain_text("試験設備")
+    expect(page.locator("#watch-body")).to_have_attribute("data-broken", "")
+    tool.plc.pause()
+    expect(page.locator("#stale")).to_be_visible(timeout=2000)
+    expect(page.locator("body")).to_have_attribute("data-stale", "")
+    # Each said once, not at every drawing.
+    failed = [found[1] for text in errors if (found := re.match(r"drawing (\w+) failed", text))]
+    assert sorted(failed) == ["center", "status", "watchlist"]
 
 
 BUILD = "docker compose up -d --build"
@@ -394,12 +474,23 @@ def test_no_outside_requests(tool, page):
     assert {urlsplit(url).scheme for url in asked} == {"http", "ws"}
 
 
-def test_layout_1024(tool, page):
+@pytest.mark.parametrize("name", ["確認待ち", "W" * 60], ids=["short", "long"])
+def test_layout_1024(tool, page, name):
     page.set_viewport_size({"width": 1024, "height": 768})
-    tool.plc.begin()
+    toml, signals = tool.folder / "plc-tool.toml", tool.folder / "signals.json"
+    toml.write_text(toml.read_text(encoding="utf-8").replace("試験設備", name), encoding="utf-8")
+    signals.write_text(signals.read_text(encoding="utf-8").replace("IN_A", name), encoding="utf-8")
+    tool.plc.begin(hello(
+        steps=[{"id": 2, "name": name, "limit_us": 300_000}], conds=[{"id": 1, "name": name, "required": "ON"}],
+        causes=[{"id": 1, "text": name, "recovery": name}]))
     tool.plc.stop(41)
     show(tool, page)
-    expect(page.locator("#title")).to_have_text("工程「確認待ち」で止まりました")
+    expect(page.locator("#title")).to_have_text(f"工程「{name}」で止まりました")
+    expect(watched(page, "%IX1.0")).to_be_visible()
+    expect(page.locator("#conditions")).to_be_visible()
+    for box in ("#tree", "#center", "#history-body", "#watch-body"):
+        wide, seen = page.locator(box).evaluate("box => [box.scrollWidth, box.clientWidth]")
+        assert wide <= seen, box
     assert page.evaluate("document.documentElement.scrollWidth") <= 1024
     expect(page.locator("#status")).to_be_in_viewport(ratio=1)
 

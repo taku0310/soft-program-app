@@ -16,7 +16,9 @@ export function mount(root, store) {
   rows.addEventListener("click", (event) => {
     const row = event.target.closest("tr");
     if (!row) return;
-    store.choose(row.dataset.key);
+    // The stop of now is what the live view shows, and that goes on when the PLC does.
+    const shown = store.shownStop();
+    store.choose(shown?.current && shown.key === row.dataset.key ? null : row.dataset.key);
     store.show("monitor");
   });
 }

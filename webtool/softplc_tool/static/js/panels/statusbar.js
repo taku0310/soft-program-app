@@ -20,9 +20,17 @@ export function mount(bar, notices) {
   parts = { ...makeBar(bar), ...makeNotices(notices) };
 }
 
+/** Says that the values are old, in the notices and to the style sheet. */
+export function updateStale(store) {
+  setAttribute(document.body, "data-stale", store.stale);
+  setNote(parts.staleNote, store.stale ? `更新が止まっています（最終更新 ${formatTime(store.arrivedAt)}）` : null);
+}
+
 export function update(store) {
+  drawConnection(store);
+  const { reason } = trust(store.state, store.hello);
+  setNote(parts.distrust, reason && `入力の値は信用できない：${reason}`);
   drawBar(store);
-  drawNotices(store);
 }
 
 function makeBar(bar) {
@@ -86,7 +94,7 @@ async function copyCommand(command, copied) {
   setTimeout(() => { copied.textContent = ""; }, COPIED_MS);
 }
 
-function drawNotices(store) {
+function drawConnection(store) {
   const { kind, message, command, detail } = store.connection;
   parts.connection.hidden = kind === "live";
   setAttribute(parts.connection, "data-kind", kind);
@@ -94,7 +102,4 @@ function drawNotices(store) {
   parts.line.hidden = !command;
   setText(parts.command, command ?? "");
   setNote(parts.detail, detail);
-  setNote(parts.staleNote, store.stale ? `更新が止まっています（最終更新 ${formatTime(store.arrivedAt)}）` : null);
-  const { reason } = trust(store.state, store.hello);
-  setNote(parts.distrust, reason && `入力の値は信用できない：${reason}`);
 }

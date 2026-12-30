@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -82,8 +83,16 @@ class Tool:
         )
         assert self._process.stdout.readline() == f"http://127.0.0.1:{self.port}/\n"
 
+    def freeze(self) -> None:
+        """It hangs with its connections open."""
+        self._process.send_signal(signal.SIGSTOP)
+
+    def thaw(self) -> None:
+        self._process.send_signal(signal.SIGCONT)
+
     def stop(self) -> None:
         if self._process:
+            self.thaw()  # frozen, it could not end
             self._process.terminate()
             self._process.communicate(timeout=10)
             self._process = None

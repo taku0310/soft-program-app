@@ -3,7 +3,7 @@
 
 import { drawList, drawTexts, drawValue, el, setAttribute, setNote, setText } from "../dom.js";
 import {
-  NO_STEP, UNKNOWN, devicesOf, formatSeconds, formatTime, limitOf, matchConditions, nameOf, stepName,
+  NO_STEP, UNKNOWN, devicesOf, formatSeconds, formatTime, limitOf, matchConditions, nameOf, stepName, trust,
 } from "../model.js";
 
 const NOTES = ["when", "together", "elapsed", "limit", "wait"];
@@ -27,7 +27,7 @@ export const monitor = {
     drawTexts(parts.causes, causes);
     drawTexts(parts.recoveries, recoveries);
     parts.recovery.hidden = !recoveries.length;
-    parts.back.hidden = store.chosen === null;
+    parts.back.hidden = store.chosen === null || Boolean(stop?.current);
   },
 
   unmount() {
@@ -108,12 +108,13 @@ function drawRecord(store, { stop, hello }, current, notes) {
   }
   if (!causes.length) notes.wait = "原因の記録がありません";
   const conds = matchConditions(stop, current ? store.state : null, hello.conds);
+  const marks = marksOf(store);
   parts.conditions.tHead.rows[0].cells[3].hidden = !current;
   drawConditions(parts.conditions, conds, true, (row, cond) => {
-    drawCell(row.cells[2], cond.atStop, false);
+    drawCell(row.cells[2], cond.atStop);
     row.cells[3].hidden = !current;
-    if (current) drawCell(row.cells[3], cond.now, store.stale);
-    else drawValue(row.cells[3], "", false);
+    if (current) drawCell(row.cells[3], cond.now, marks);
+    else clearCell(row.cells[3]);
   });
   const ways = causes.map((id) => hello.causes.find((cause) => cause.id === id)?.recovery).filter(Boolean);
   return { notes, recoveries: [...new Set(ways)], section: conds.length ? "conditions" : null };
@@ -131,7 +132,7 @@ function drawNow(store) {
   const kind = state.diag.state;
   if (kind === "running") {
     drawHeadline(kind, which, runningTitle(hello, state.diag.step), stale);
-    return drawRunning(state, hello, stale);
+    return drawRunning(state, hello, marksOf(store));
   }
   if (kind === "wait_link") {
     drawHeadline(kind, which, "リモートI/Oの接続を待っています", stale);
@@ -150,7 +151,7 @@ function runningTitle(hello, step) {
   return step === 0 ? "運転中（工程なし）" : `運転中：工程「${stepName(hello, step)}」`;
 }
 
-function drawRunning(state, hello, stale) {
+function drawRunning(state, hello, marks) {
   const limit = limitOf(hello, state.diag.step);
   const conds = matchConditions(state, null, hello.conds);
   for (const [table, none, kind] of [[parts.advance, parts.noAdvance, "advance"], [parts.keep, parts.noKeep, "keep"]]) {
@@ -158,7 +159,7 @@ function drawRunning(state, hello, stale) {
     table.hidden = !wanted.length;
     none.hidden = wanted.length > 0;
     // Waiting is not a fault, so only what is needed to go on is marked.
-    drawConditions(table, wanted, kind === "keep", (row, cond) => drawCell(row.cells[2], cond.atStop, stale));
+    drawConditions(table, wanted, kind === "keep", (row, cond) => drawCell(row.cells[2], cond.atStop, marks));
   }
   return { section: "running", notes: {
     elapsed: `経過時間 ${formatSeconds(state.diag.in_step_us, limit)}`,
@@ -190,12 +191,18 @@ function drawConditions(table, conds, mark, drawValues) {
     const members = group.sort(unmetFirst((cond) => cond.atStop.ok)).map((cond) => ({ cond, met }));
     return group[0].group ? [{ heading: `次のどれか1つ（${met ? "成立" : "未成立"}）` }, ...members] : members;
   });
-  const width = table.tHead.rows[0].cells.length;
+  const heads = [...table.tHead.rows[0].cells];
+  const width = heads.length;
   drawList(table.tBodies[0], lines.map((line, at) => ({ ...line, at })), (line) => `${line.at} ${line.heading ? "head" : ""}`,
-    (line) => (line.heading ? el("tr", { "data-group": "" }, el("td", { colSpan: width })) : makeCondition(width)),
+    (line) => (line.heading ? el("tr", { "data-group": "" }, el("td")) : makeCondition(width)),
     (row, line) => {
-      if (line.heading) setText(row.cells[0], line.heading);
-      else drawCondition(row, line, mark, drawValues);
+      if (line.heading) {
+        setText(row.cells[0], line.heading);
+        // One more than are visible would add a column to the table.
+        row.cells[0].colSpan = heads.filter((head) => !head.hidden).length;
+      } else {
+        drawCondition(row, line, mark, drawValues);
+      }
     });
 }
 
@@ -218,6 +225,18 @@ function drawCondition(row, { cond, met }, mark, drawValues) {
   drawValues(row, cond);
 }
 
-function drawCell(cell, reported, stale) {
+/** What keeps the values of now from being good. Which conditions depend on inputs only the program knows. */
+function marksOf({ stale, state, hello }) {
+  return { stale, untrusted: !trust(state, hello).ok };
+}
+
+/** For a cell that is hidden: it must not keep a value or a mark. */
+function clearCell(cell) {
+  drawValue(cell, "", false);
+  setAttribute(cell, "data-untrusted", false);
+}
+
+function drawCell(cell, reported, { stale, untrusted } = { stale: false, untrusted: false }) {
   drawValue(cell, reported ? reported.value || "空" : UNKNOWN, stale);
+  setAttribute(cell, "data-untrusted", untrusted);
 }

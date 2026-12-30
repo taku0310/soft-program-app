@@ -85,11 +85,13 @@ tr[data-member] td:first-child { padding-left: 24px; }
 tr[data-unmet] .unmet { color: var(--bad); font-weight: 700; }
 
 /* Old values, and inputs that cannot be trusted: never in the colours of a value of now. */
-td[data-stale], td[data-untrusted], tr[data-unmet] td[data-stale] {
+td[data-stale], td[data-untrusted], tr[data-unmet] td[data-stale], tr[data-unmet] td[data-untrusted],
+body[data-stale] td[data-cell=value], body[data-stale] tr td[data-cell=now],
+[data-broken] td[data-cell=value], [data-broken] tr td[data-cell=now] {
   background: var(--old); color: var(--old-ink); font-weight: 400;
 }
-.stop[data-stale] { border-color: var(--ln); background: var(--old); }
-.stop[data-stale] h1, .stop[data-stale] { color: var(--old-ink); }
+.stop[data-stale], [data-broken] .stop { border-color: var(--ln); background: var(--old); color: var(--old-ink); }
+.stop[data-stale] h1, [data-broken] .stop h1 { color: var(--old-ink); }
 
 /* What is wrong with the connection */
 #notices { flex: none; max-height: 50%; overflow: auto; }
