@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+import json
 import os
 from pathlib import Path
 
@@ -35,6 +36,30 @@ async def test_container_state_reads_an_array(fake_docker, tmp_path):
     program = fake_docker.folder / "docker"
     program.write_text('#!/bin/sh\necho \'[{"State":"running"}]\'\n')
     assert await Compose(tmp_path, "plc").container_state() == "running"
+
+
+def answer_ps(fake_docker, *containers: tuple[str, str, str]) -> None:
+    """`ps` lists these (name, state, oneoff), with labels as Compose 5.8.1 writes them."""
+    lines = [
+        json.dumps({"Name": name, "State": state, "Labels": "com.docker.compose.project=proj,"
+                    f"com.docker.compose.oneoff={oneoff},com.docker.compose.service=plc"})
+        for name, state, oneoff in containers
+    ]
+    (fake_docker.folder / "ps.jsonl").write_text("".join(line + "\n" for line in lines))
+    (fake_docker.folder / "docker").write_text('#!/bin/sh\ncat "$(dirname "$0")/ps.jsonl"\n')
+
+
+@pytest.mark.parametrize(("containers", "state"), [
+    ([("proj-plc-run-1", "exited", "True"), ("proj-plc-1", "running", "False")], "running"),
+    ([("proj-plc-run-1", "running", "True"), ("proj-plc-1", "exited", "False")], "exited"),
+    ([("proj-plc-run-1", "running", "True")], None),
+    ([("proj-plc-1", "exited", "False"), ("proj-plc-2", "running", "False")], "running"),
+    ([("proj-plc-1", "exited", "False"), ("proj-plc-2", "restarting", "False")], "restarting"),
+    ([("proj-plc-1", "restarting", "False"), ("proj-plc-2", "running", "False")], "running"),
+])
+async def test_container_state_picks_the_service_container(fake_docker, tmp_path, containers, state):
+    answer_ps(fake_docker, *containers)
+    assert await Compose(tmp_path, "plc").container_state() == state
 
 
 async def test_container_state_failure_is_dockers_text(fake_docker, tmp_path):

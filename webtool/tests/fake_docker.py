@@ -6,7 +6,8 @@ Every call reads scenario.json in that folder again:
   watch      "lines" (streams lines.jsonl), "missing", "hang", "escape" or "real" (not yet)
   daemon     "up" or "down"
   ps         "hang" to make `ps` never answer, "escape" the same with a descendant that left the
-             process group and keeps the output open, "orphan" to exit while a child keeps it open
+             process group and keeps the output open, "orphan" to exit while a child keeps it open,
+             "fail" to fail with an error of its own
 
 lines.jsonl is written out line by line, except for these:
   #sleep S    wait S seconds
@@ -54,6 +55,8 @@ def leave_child(**options) -> None:
 
 def ps(scenario: dict, service: str) -> None:
     mode = scenario.get("ps")
+    if mode == "fail":
+        fail(1, "ps went wrong")
     if mode == "orphan":
         leave_child()
         return
@@ -101,7 +104,8 @@ def watch(scenario: dict, service: str) -> None:
     if scenario["container"] != "running":
         fail(1, f'service "{service}" is not running')
     if scenario["watch"] == "missing":
-        fail(127, NO_WATCH)
+        print(NO_WATCH, flush=True)
+        sys.exit(127)
     if scenario["watch"] == "hang":
         # A child of its own, as the real CLI runs compose as a plugin process.
         leave_child()

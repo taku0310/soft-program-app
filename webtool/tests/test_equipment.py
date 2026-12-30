@@ -111,3 +111,9 @@ def test_settings_is_the_folder_itself(folder, key):
 def test_service_looks_like_an_option(folder, service):
     edit(folder, 'service = "softplc"', f'service = "{service}"')
     assert "service" in refusal(folder)
+
+
+def test_toml_nested_without_end(folder):
+    (folder / "plc-tool.toml").write_text("x = " + "[" * 100_000 + "]" * 100_000)
+    message = refusal(folder)
+    assert "plc-tool.toml" in message and "書き方が正しくありません" in message

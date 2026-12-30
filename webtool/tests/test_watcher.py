@@ -75,7 +75,7 @@ async def test_exact_commands(fake_docker, tmp_path, monkeypatch):
     monkeypatch.setenv("COMPOSE_FILE", "compose.yml:compose.mac.yml")
     fake_docker.lines(STATE, "#exit 137")
     async with running(tmp_path) as run:
-        await run.until(lambda: run.kind == "connecting")
+        await run.until(lambda: fake_docker.calls("ps"))
     [watch, *_] = fake_docker.calls("exec")
     [ps, *_] = fake_docker.calls("ps")
     assert watch["args"] == ["compose", "exec", "-T", "plc", "softplc-watch", "--until-stdin-closes"]
@@ -211,7 +211,7 @@ async def test_connection_is_told_only_when_it_changes(fake_docker, tmp_path, mo
 async def test_full_standard_error_does_not_block(fake_docker, tmp_path):
     fake_docker.lines("#flood 20000000", STATE, "#stderr the end", "#exit 0")
     async with running(tmp_path) as run:
-        await run.until(lambda: run.kind == "connecting")
+        await run.until(lambda: run.connections and run.connections[-1].detail)
     assert run.lines[0] == STATE
     detail = run.connections[-1].detail
     assert detail.endswith("the end")
@@ -377,3 +377,60 @@ async def test_error_in_a_callback_ends_run(fake_docker, tmp_path, monkeypatch, 
         with pytest.raises(error, match="from the callback"):
             await Watcher(Compose(tmp_path, "plc"), *callbacks).run()
     assert [process.returncode for process in spawned] == [0]
+
+
+@pytest.mark.parametrize("first", [HELLO, STATE, STALLED, WAITING])
+async def test_another_version_is_incompatible(fake_docker, tmp_path, monkeypatch, first):
+    monkeypatch.setattr(watcher, "NO_TRACE_SECONDS", 0.2)
+    other = first | {"v": 2}
+    fake_docker.lines(other, STATE | {"v": 2}, "#sleep 0.5", STATE, STALLED)
+    async with running(tmp_path) as run:
+        await run.until(lambda: len(run.lines) == 4)
+    assert run.lines[0] == other
+    assert run.connections == [
+        Connection("incompatible", "ツールとPLCの版が合いません。イメージを作り直してください", BUILD),
+    ]
+
+
+async def test_another_version_after_live_stays_incompatible(fake_docker, tmp_path):
+    fake_docker.lines(STATE, STATE | {"v": 2}, STATE, STATE | {"v": 2})
+    async with running(tmp_path) as run:
+        await run.until(lambda: len(run.lines) == 4)
+    assert [c.kind for c in run.connections] == ["live", "incompatible"]
+
+
+async def test_silence_after_another_version_is_restarted(fake_docker, tmp_path, monkeypatch):
+    monkeypatch.setattr(watcher, "SILENCE_SECONDS", 0.5)
+    fake_docker.lines(STATE | {"v": 2})
+    async with running(tmp_path) as run:
+        await run.until(lambda: len(fake_docker.calls("exec")) >= 2)
+    assert "live" not in [c.kind for c in run.connections]
+
+
+async def test_detail_keeps_the_error_of_ps(fake_docker, tmp_path):
+    fake_docker.set(ps="fail")
+    fake_docker.lines("#stderr exec said this", "#exit 1")
+    async with running(tmp_path) as run:
+        await run.until(lambda: run.kind == "docker_error")
+    assert run.connections[-1].detail == "ps went wrong\nexec said this"
+
+
+@pytest.mark.parametrize(("line", "kind", "end"), [
+    (STATE, "live", "exit"), (STATE, "live", "silence"), (STALLED, "stalled", "exit"),
+])
+async def test_connecting_is_told_before_ps_answers(fake_docker, tmp_path, monkeypatch, line, kind, end):
+    monkeypatch.setattr(watcher, "SILENCE_SECONDS", 0.5)
+    fake_docker.set(ps="hang")
+    fake_docker.lines(line, *(["#exit 137"] if end == "exit" else []))
+    async with running(tmp_path) as run:
+        await run.until(lambda: run.kind == "connecting", seconds=4)
+    assert [c.kind for c in run.connections] == [kind, "connecting"]
+
+
+async def test_the_reason_replaces_connecting(fake_docker, tmp_path):
+    fake_docker.lines(STATE, "#sleep 0.3", "#exit 137")
+    async with running(tmp_path) as run:
+        await run.until(lambda: run.lines)
+        fake_docker.set(container="exited")
+        await run.until(lambda: run.kind == "stopped")
+    assert [c.kind for c in run.connections] == ["live", "connecting", "stopped"]

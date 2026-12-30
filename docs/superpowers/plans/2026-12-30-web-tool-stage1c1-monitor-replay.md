@@ -272,6 +272,11 @@ git commit -m "Keep softplc-watch running and say why when it is not"
 - 表にない終わり方（終了コード0を含む）は `connecting` とし、標準エラーを `detail` に入れる。
 - `docker` は自分のプロセスグループで動かし、強制終了はグループごと行う（`docker` が子として動かす compose のプラグインを残さないため）。
 - `explain_exit` は引数にサービス名がないので、コマンドに `<service>` と書いて返し、`Watcher` が置き換える。
+- `"v"` が 1 でない行が来たら、`live` にせず `incompatible`（表と同じ文とコマンド）にする。その `exec` が終わるまで `live` や `stalled` に戻さない。行は `on_line` に渡す。
+- `ps -a` の結果はすべてのコンテナを見る。`docker compose run` が残した一時コンテナ（`Labels` の `com.docker.compose.oneoff=True`）は除き、`running`、次に `restarting` を優先する。
+- `ps` が失敗したときの `detail` は `ps` のエラーとし、`exec` の標準エラーがあれば後ろに足す。
+- `exec` が終わった（無音で打ち切る場合を含む）とき、直前が `live` か `stalled` なら、終了処理と `ps` を待たずに `connecting` を知らせ、理由がわかったら置き換える。
+- 本物の Docker 29.10.2 では、終了コード127の文は標準エラーではなく標準出力に出る。偽の `docker` も合わせた（判定は終了コードだけなので変わらない）。
 
 ---
 

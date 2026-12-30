@@ -14,6 +14,11 @@ CLOSE_SECONDS = 2.0
 # A hello with every name at its limit is 41 KB before the settings, well over asyncio's 64 KiB.
 LINE_LIMIT = 4 * 1024 * 1024
 
+# How Compose marks what `docker compose run` leaves behind: `exec` never picks such a container.
+_ONE_OFF = "com.docker.compose.oneoff=True"
+# Of several containers of the service, the state to report. Any other state comes after these.
+_STATE_ORDER = {"running": 0, "restarting": 1}
+
 _PIPE = asyncio.subprocess.PIPE
 _log = logging.getLogger(__name__)
 
@@ -132,11 +137,8 @@ def _state(output: str) -> str | None:
     if not text:
         return None
     try:
-        found = json.loads(text if text.startswith("[") else text.splitlines()[0])
-        if isinstance(found, list):
-            if not found:
-                return None
-            found = found[0]
-        return str(found["State"])
-    except (ValueError, KeyError, TypeError) as error:
+        found = json.loads(text) if text.startswith("[") else [json.loads(line) for line in text.splitlines()]
+        states = [str(one["State"]) for one in found if _ONE_OFF not in one.get("Labels", "").split(",")]
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise DockerError(f"docker compose ps の出力を読み取れません: {text[:200]}") from error
+    return min(states, key=lambda state: _STATE_ORDER.get(state, len(_STATE_ORDER)), default=None)

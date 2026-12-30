@@ -22,6 +22,8 @@ _EXIT_INCOMPATIBLE = 5
 _LIVE_TYPES = ("hello", "events", "stop", "state")
 # After these it says nothing until something changes.
 _QUIET_TYPES = ("waiting", "stalled")
+# The "v" of the lines this tool understands.
+_LINE_VERSION = 1
 _BUILD = "docker compose up -d --build"
 _log = logging.getLogger(__name__)
 
@@ -39,6 +41,8 @@ class Connection:
 _LIVE = Connection("live", "")
 _STALLED = Connection("stalled", "PLCのスキャンが止まっています")
 _NO_TRACE = Connection("no_trace", "PLCの記録が見つかりません。起動の途中か、設定に trace = on がありません")
+_INCOMPATIBLE = Connection("incompatible", "ツールとPLCの版が合いません。イメージを作り直してください", _BUILD)
+_CONNECTING = Connection("connecting", "PLCにつなぎ直しています")
 
 
 def explain_exit(code: int, stderr: str, error_reason: str | None, container: str | None) -> Connection:
@@ -51,7 +55,7 @@ def explain_exit(code: int, stderr: str, error_reason: str | None, container: st
     if running and code == _EXIT_NOT_FOUND:
         return Connection("no_watch", "PLCの版が古く、記録を読む道具が入っていません。イメージを作り直してください", _BUILD)
     if running and code == _EXIT_INCOMPATIBLE and error_reason == "incompatible":
-        return Connection("incompatible", "ツールとPLCの版が合いません。イメージを作り直してください", _BUILD)
+        return _INCOMPATIBLE
     if running and code == 1 and error_reason == "io":
         return Connection("unreadable", "PLCの記録を読めません", detail=detail)
     if code != 0 and container == "restarting" and "is restarting" in stderr:
@@ -59,7 +63,16 @@ def explain_exit(code: int, stderr: str, error_reason: str | None, container: st
                           "docker compose logs --tail 20 <service>")
     if code == 1 and container not in ("running", "restarting") and "is not running" in stderr:
         return Connection("stopped", "PLCは停止しています", "docker compose up -d")
-    return Connection("connecting", "PLCにつなぎ直しています", detail=detail)
+    return replace(_CONNECTING, detail=detail)
+
+
+def _said_by(kind: object, other_version: bool) -> Connection | None:
+    """What a line says about the connection at once, if anything."""
+    if other_version:
+        return _INCOMPATIBLE
+    if kind == "stalled":
+        return _STALLED
+    return _LIVE if kind in _LIVE_TYPES else None
 
 
 class _Deadlines:
@@ -76,10 +89,10 @@ class _Deadlines:
         """Something was written: the silence starts again."""
         self.silent_at = None if self._silence is None else self._clock() + self._silence
 
-    def heard(self, kind: object) -> None:
+    def heard(self, kind: object, other_version: bool) -> None:
         self._silence = None if kind in _QUIET_TYPES else SILENCE_SECONDS
         self.restart()
-        if kind in _LIVE_TYPES or kind == "stalled":
+        if other_version or kind in _LIVE_TYPES or kind == "stalled":
             self.no_trace_at = None
         elif kind == "waiting" and self.no_trace_at is None:
             # A PLC that is just starting says so too, so not at once.
@@ -118,7 +131,9 @@ class Watcher:
         try:
             container = await self._compose.container_state()
         except DockerError as error:
-            return Connection("docker_error", "Dockerを使えません", detail=stderr.strip() or str(error))
+            # Both, unless exec only repeats what ps said.
+            said = dict.fromkeys(filter(None, (str(error), stderr.strip())))
+            return Connection("docker_error", "Dockerを使えません", detail="\n".join(said) or None)
         except OSError as error:
             return _cannot_start(error)
         connection = explain_exit(code, stderr, error_reason, container)
@@ -132,6 +147,9 @@ class Watcher:
         draining = asyncio.create_task(_keep_tail(process.stderr, tail))
         try:
             error_reason = await self._read(process.stdout)
+            # Closing and asking `ps` can take seconds, in which nothing on the page is current.
+            if self._connection in (_LIVE, _STALLED):
+                self._tell(_CONNECTING)
         finally:
             try:
                 await close_process(process)
@@ -145,6 +163,7 @@ class Watcher:
         """Passes lines on until the output ends or goes silent. Returns the reason of an error line."""
         deadlines = _Deadlines()
         error_reason = None
+        other_version = False
         while True:
             try:
                 async with asyncio.timeout_at(deadlines.next()):
@@ -167,11 +186,13 @@ class Watcher:
                 deadlines.restart()
                 continue
             kind = line.get("type")
-            deadlines.heard(kind)
             if kind == "error":
                 error_reason = line.get("reason")
-            if kind in _LIVE_TYPES or kind == "stalled":
-                self._tell(_STALLED if kind == "stalled" else _LIVE)
+            # Once seen, nothing else this exec writes can be taken at its word.
+            other_version = other_version or line.get("v") != _LINE_VERSION
+            deadlines.heard(kind, other_version)
+            if said := _said_by(kind, other_version):
+                self._tell(said)
             self._on_line(line)
 
     def _tell(self, connection: Connection) -> None:

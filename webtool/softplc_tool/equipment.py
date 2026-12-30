@@ -51,7 +51,7 @@ def _read_toml(path: Path) -> dict:
         raise EquipmentError(f"{path} がありません。設備フォルダを指定するか、このファイルを作ってください。") from error
     except OSError as error:
         raise EquipmentError(f"{path} を読めません。ファイルの権限を確かめてください。({error})") from error
-    except ValueError as error:  # bad TOML, or not UTF-8
+    except (ValueError, RecursionError) as error:  # bad TOML, not UTF-8, or nested without end
         raise EquipmentError(f"{path} の書き方が正しくありません。UTF-8 の TOML に直してください。({error})") from error
 
 
