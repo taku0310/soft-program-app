@@ -1,0 +1,484 @@
+# SPDX-License-Identifier: Apache-2.0
+import asyncio
+import contextlib
+import json
+import os
+import shutil
+import signal
+import socket
+import sys
+import time
+from pathlib import Path
+
+import aiohttp
+import pytest
+from aiohttp import web
+
+from softplc_tool import __main__ as tool
+from softplc_tool.equipment import load_equipment
+from softplc_tool.server import make_app
+from softplc_tool.session import Session
+
+pytestmark = pytest.mark.asyncio
+
+DATA = Path(__file__).parent / "data"
+RECORDED = [json.loads(text) for text in (DATA / "watch.jsonl").read_text().splitlines()]
+HELLO = next(line for line in RECORDED if line["type"] == "hello")
+STATE = next(line for line in RECORDED if line["type"] == "state")
+KEY = "18f86b7a61d58649-1"
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def folder_of_machine(tmp_path: Path) -> Path:
+    folder = tmp_path / "repo" / "machines" / "test-line"
+    shutil.copytree(DATA / "equipment", folder)
+    return folder
+
+
+def state(number: int, **extra) -> dict:
+    return {**STATE, "scan": STATE["scan"] + number, "mono_us": STATE["mono_us"] + number * 10_000, **extra}
+
+
+def recorded_session() -> Session:
+    session = Session()
+    for line in RECORDED:
+        session.feed(line)
+    return session
+
+
+class Server:
+    def __init__(self, port: int, session: Session) -> None:
+        self.port = port
+        self.session = session
+        self.url = f"http://127.0.0.1:{port}"
+        self.client: aiohttp.ClientSession
+
+    def ws(self, origin: str | None = "", **options):
+        """With the right Origin unless another, or None for no Origin, is given."""
+        if origin == "":
+            origin = self.url
+        return self.client.ws_connect(f"{self.url}/ws", origin=origin, **options)
+
+    async def get(self, path: str, **options) -> tuple[int, object]:
+        async with self.client.get(self.url + path, **options) as response:
+            is_json = response.content_type == "application/json"
+            return response.status, await response.json() if is_json else await response.text()
+
+
+@contextlib.asynccontextmanager
+async def serving(folder: Path, session: Session | None = None, prepare=None):
+    server = Server(free_port(), session or Session())
+    app = make_app(load_equipment(folder), server.session, server.port)
+    if prepare:
+        prepare(app)
+    runner = web.AppRunner(app, access_log=None, shutdown_timeout=0.5)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", server.port).start()
+        async with aiohttp.ClientSession() as server.client:
+            yield server
+    finally:
+        await runner.cleanup()
+
+
+async def next_view(ws, seconds: float = 2.0) -> dict:
+    return await ws.receive_json(timeout=seconds)
+
+
+async def raw_exchange(port: int, request: str) -> bytes:
+    """What a client that does not tidy up paths gets."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(request.encode())
+    async with asyncio.timeout(5):
+        answer = await reader.read()
+    writer.close()
+    return answer
+
+
+# --- routes ---
+
+
+async def test_machine_before_and_after_hello(tmp_path):
+    async with serving(folder_of_machine(tmp_path)) as server:
+        status, before = await server.get("/api/machine")
+        assert status == 200
+        assert before["name"] == "試験設備"
+        assert before["id"].startswith("test-line-")
+        assert (before["boot"], before["hello"], before["signals_problem"]) == (None, None, None)
+        assert before["signals"] == [
+            {"area": "I", "byte": 1, "bit": 0, "name": "IN_A", "desc": "入力A"},
+            {"area": "Q", "byte": 1, "bit": 7, "name": "OUT_B", "desc": "出力B"},
+        ]
+        server.session.feed({**HELLO, "input_bytes": 3, "output_bytes": 2})
+        _, after = await server.get("/api/machine")
+        assert after["boot"] == "18f86b7a61d58649"
+        assert after["hello"]["cycle_us"] == 10000
+        assert len(after["signals"]) == 2 and after["signals_problem"] is None
+
+
+async def test_signals_problem(tmp_path):
+    folder = folder_of_machine(tmp_path)
+    async with serving(folder, recorded_session()) as server:
+        _, machine = await server.get("/api/machine")
+    assert machine["signals"] == []
+    assert machine["signals_problem"] == (
+        "信号名ファイルは入力 3 バイト・出力 2 バイトですが、"
+        "動いているPLCは入力 32 バイト・出力 32 バイトです。信号名ファイルを作り直してください。"
+    )
+
+
+async def test_unreadable_signal_file_is_a_problem_without_a_plc(tmp_path):
+    folder = folder_of_machine(tmp_path)
+    (folder / "signals.json").write_text("{")
+    async with serving(folder) as server:
+        _, machine = await server.get("/api/machine")
+    assert machine["signals"] == []
+    assert "JSON として読めません" in machine["signals_problem"]
+
+
+async def test_machine_without_a_signal_file(tmp_path):
+    folder = folder_of_machine(tmp_path)
+    toml = folder / "plc-tool.toml"
+    toml.write_text("".join(line for line in toml.read_text().splitlines(True) if not line.startswith("signals")))
+    async with serving(folder, recorded_session()) as server:
+        _, machine = await server.get("/api/machine")
+    assert (machine["signals"], machine["signals_problem"]) == ([], None)
+
+
+async def test_stops_and_clips(tmp_path):
+    async with serving(folder_of_machine(tmp_path)) as server:
+        assert await server.get("/api/stops") == (200, {"revision": 0, "items": []})
+        assert (await server.get("/api/recent"))[0] == 404
+        assert (await server.get(f"/api/clips/{KEY}"))[0] == 404
+        for line in RECORDED:
+            server.session.feed(line)
+        _, stops = await server.get("/api/stops")
+        assert stops["revision"] == 1
+        assert [(item["key"], item["step"], item["causes"], item["current"]) for item in stops["items"]] == [
+            (KEY, "確認待ち", ["時間切れ"], True)
+        ]
+        status, clip = await server.get(f"/api/clips/{KEY}")
+        assert (status, clip["key"], clip["stop"]["serial"]) == (200, KEY, 1)
+        status, narrow = await server.get(f"/api/clips/{KEY}?before_ms=0&after_ms=0")
+        assert [(part["from_scan"], part["to_scan"]) for part in narrow["segments"]] == [(41, 41)]
+        status, recent = await server.get("/api/recent")
+        assert (status, recent["key"], recent["stop"]) == (200, None, None)
+        assert recent["segments"]
+
+
+async def test_clip_arguments(tmp_path):
+    async with serving(folder_of_machine(tmp_path), recorded_session()) as server:
+        for bad in ("-1", "abc", "3600001", "", "1.5", "%2B1", "1_000"):
+            for path in (f"/api/clips/{KEY}?before_ms={bad}", f"/api/clips/{KEY}?after_ms={bad}",
+                         f"/api/recent?before_ms={bad}"):
+                assert (await server.get(path))[0] == 400, path
+        assert (await server.get(f"/api/clips/{KEY}?before_ms=3600000&after_ms=0"))[0] == 200
+        for key in ("../x", "%2E%2E%2Fx", "18f86b7a61d58649-2", "18F86B7A61D58649-1", KEY + "0" * 20, KEY + "%0A"):
+            request = f"GET /api/clips/{key} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nConnection: close\r\n\r\n"
+            assert (await raw_exchange(server.port, request)).split()[1] == b"404", key
+
+
+async def test_static_stays_inside(tmp_path):
+    async with serving(folder_of_machine(tmp_path)) as server:
+        status, page = await server.get("/")
+        assert status == 200 and "<title>" in page
+        assert (await server.get("/static/index.html"))[0] == 200
+        for path in ("/static/../server.py", "/static/%2e%2e/server.py", "/static/..%2fserver.py"):
+            request = f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nConnection: close\r\n\r\n"
+            assert (await raw_exchange(server.port, request)).split()[1] == b"404", path
+
+
+# --- Host, Origin and headers ---
+
+
+async def test_host(tmp_path):
+    async with serving(folder_of_machine(tmp_path)) as server:
+        for path in ("/", "/api/machine", "/ws", "/static/index.html", "/nothing"):
+            for host in ("evil.example:8100", "127.0.0.1", "127.0.0.1:1", f"[::1]:{server.port}", ""):
+                assert (await server.get(path, headers={"Host": host}))[0] == 403, (path, host)
+        with pytest.raises(aiohttp.WSServerHandshakeError) as refused:
+            async with server.ws(headers={"Host": "evil.example:8100"}):
+                pass
+        assert refused.value.status == 403
+        assert (await server.get("/api/machine", headers={"Host": f"localhost:{server.port}"}))[0] == 200
+        assert (await raw_exchange(server.port, "GET / HTTP/1.0\r\n\r\n")).split()[1] == b"403"
+
+
+async def test_ws_origin(tmp_path):
+    async with serving(folder_of_machine(tmp_path)) as server:
+        for origin in ("http://evil.example", "null", None, f"https://127.0.0.1:{server.port}"):
+            with pytest.raises(aiohttp.WSServerHandshakeError) as refused:
+                async with server.ws(origin):
+                    pass
+            assert refused.value.status == 403, origin
+        for origin in (f"http://127.0.0.1:{server.port}", f"http://localhost:{server.port}"):
+            async with server.ws(origin) as ws:
+                assert (await next_view(ws))["type"] == "view"
+
+
+async def test_every_changing_route_checks_origin(tmp_path):
+    called = []
+
+    async def change(request):
+        called.append(request.path)
+        return web.Response()
+
+    # There is no changing route yet, so one is added: the check must not be per route.
+    def add_route(app):
+        app.router.add_post("/api/added", change)
+
+    apps = []
+    async with serving(folder_of_machine(tmp_path), prepare=lambda app: (add_route(app), apps.append(app))) as server:
+        changing = [(route.method, route.resource.canonical) for route in apps[0].router.routes()
+                    if route.method not in ("GET", "HEAD")]
+        assert ("POST", "/api/added") in changing
+        for method, path in [*changing, ("POST", "/api/stops"), ("DELETE", "/")]:
+            for headers in ({}, {"Origin": "null"}, {"Origin": "http://evil.example"}):
+                async with server.client.request(method, server.url + path, headers=headers) as response:
+                    assert response.status == 403, (method, path, headers)
+        assert called == []
+        async with server.client.post(server.url + "/api/added", headers={"Origin": server.url}) as response:
+            assert response.status == 200
+
+
+async def test_security_headers_on_every_answer(tmp_path):
+    async with serving(folder_of_machine(tmp_path)) as server:
+        policy = (f"default-src 'self'; connect-src 'self' ws://127.0.0.1:{server.port} "
+                  f"ws://localhost:{server.port}; frame-ancestors 'none'")
+        for path, headers, status in (
+            ("/", {}, 200), ("/static/index.html", {}, 200), ("/api/machine", {}, 200),
+            ("/api/recent", {}, 404), ("/nothing", {}, 404), ("/api/recent?before_ms=x", {}, 400),
+            ("/", {"Host": "evil.example"}, 403),
+        ):
+            async with server.client.get(server.url + path, headers=headers) as response:
+                assert response.status == status, path
+                assert response.headers["Content-Security-Policy"] == policy, path
+                assert response.headers["X-Content-Type-Options"] == "nosniff", path
+                assert response.headers["Cache-Control"] == "no-store", path
+
+
+# --- /ws ---
+
+
+async def test_first_view_and_only_changes(tmp_path):
+    async with serving(folder_of_machine(tmp_path)) as server, server.ws() as ws:
+        assert await next_view(ws) == {
+            "type": "view",
+            "connection": {"kind": "connecting", "message": "PLCにつないでいます", "command": None, "detail": None},
+            "boot": None, "stops": 0, "age_ms": None, "state": None,
+        }
+        with pytest.raises(TimeoutError):
+            await next_view(ws, 0.6)
+
+
+async def test_view_rate(tmp_path):
+    session = Session()
+    session.feed(HELLO)
+    async with serving(folder_of_machine(tmp_path), session) as server, server.ws() as ws:
+        await next_view(ws)
+        received = []
+
+        async def collect():
+            with contextlib.suppress(TimeoutError):
+                while True:
+                    received.append(await next_view(ws, 0.6))
+
+        collecting = asyncio.create_task(collect())
+        for number in range(100):
+            session.feed(state(number))
+            await asyncio.sleep(0.01)
+        await collecting
+    assert 2 <= len(received) <= 7
+    assert received[-1]["state"]["scan"] == 118
+    assert received[-1]["boot"] == "18f86b7a61d58649"
+    assert 0 <= received[0]["age_ms"] < 500
+
+
+def jammed_page(port: int) -> socket.socket:
+    """A page that asks for /ws and then never reads."""
+    page = socket.socket()
+    page.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    page.connect(("127.0.0.1", port))
+    page.sendall((
+        f"GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n"
+        "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    ).encode())
+    page.setblocking(False)
+    return page
+
+
+async def was_cut(page: socket.socket) -> bool:
+    """Reads what is left: a connection the server has cut ends."""
+    loop = asyncio.get_running_loop()
+    try:
+        async with asyncio.timeout(5):
+            while await loop.sock_recv(page, 1 << 20):
+                pass
+    except ConnectionError:
+        pass
+    except TimeoutError:
+        return False
+    return True
+
+
+async def test_two_pages(tmp_path, caplog):
+    session = Session()
+    session.feed(HELLO)
+    async with serving(folder_of_machine(tmp_path), session) as server:
+        with jammed_page(server.port) as jammed:
+            async with server.ws(max_msg_size=0) as ws:
+                await next_view(ws)
+                # Big lines, so that the buffers of the page that does not read are soon full.
+                for number in range(12):
+                    session.feed(state(number, padding="x" * 2_000_000))
+                    sent = time.monotonic()
+                    while (await next_view(ws))["state"]["scan"] != STATE["scan"] + number:
+                        pass
+                    assert time.monotonic() - sent < 1.0
+                await asyncio.sleep(2.5)
+                session.feed(state(12))
+                assert (await next_view(ws, 1.0))["state"]["scan"] == 31
+                assert await was_cut(jammed)
+    assert [record for record in caplog.records if record.levelname in ("WARNING", "ERROR")] == []
+
+
+# --- the command ---
+
+
+@contextlib.asynccontextmanager
+async def command(*arguments: str):
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "softplc_tool", *arguments,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        yield process
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.communicate()
+
+
+async def finished(process, seconds: float = 10.0) -> tuple[int, str, str]:
+    async with asyncio.timeout(seconds):
+        output, errors = await process.communicate()
+    return process.returncode, output.decode(), errors.decode()
+
+
+async def first_line(process) -> str:
+    async with asyncio.timeout(10):
+        return (await process.stdout.readline()).decode().strip()
+
+
+def listening_addresses(pid: int) -> set[str]:
+    """The local addresses the process listens on, as /proc/net/tcp writes them."""
+    inodes = set()
+    for descriptor in Path(f"/proc/{pid}/fd").iterdir():
+        with contextlib.suppress(OSError):
+            inodes.add(os.readlink(descriptor))
+    found = set()
+    for table in ("tcp", "tcp6"):
+        path = Path(f"/proc/{pid}/net/{table}")
+        if table == "tcp6" and not path.exists():  # a kernel without IPv6
+            continue
+        for row in path.read_text().splitlines()[1:]:
+            fields = row.split()
+            if fields[3] == "0A" and f"socket:[{fields[9]}]" in inodes:
+                found.add(fields[1])
+    return found
+
+
+async def test_listens_on_loopback_only(fake_docker, tmp_path):
+    folder, port = str(folder_of_machine(tmp_path)), free_port()
+    async with command("--port", str(port), folder) as process:
+        assert await first_line(process) == f"http://127.0.0.1:{port}/"
+        assert listening_addresses(process.pid) == {f"0100007F:{port:04X}"}
+    async with command("--host", "0.0.0.0", folder) as process:
+        assert (await finished(process))[0] == 2
+
+
+@pytest.mark.parametrize("arguments", [["--port", "0"], ["--port", "65536"], ["--port", "x"], []])
+async def test_wrong_arguments(tmp_path, arguments):
+    folder = [str(folder_of_machine(tmp_path))] if arguments else []
+    async with command(*arguments, *folder) as process:
+        code, output, errors = await finished(process)
+    assert (code, output) == (2, "")
+    assert "引数" in errors and "Traceback" not in errors
+
+
+async def test_wrong_equipment_folder(tmp_path):
+    async with command(str(tmp_path / "nothing")) as process:
+        code, output, errors = await finished(process)
+    assert (code, output) == (2, "")
+    assert "plc-tool.toml がありません" in errors and "Traceback" not in errors
+
+
+async def test_port_in_use(fake_docker, tmp_path):
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        async with command("--port", str(port), str(folder_of_machine(tmp_path))) as process:
+            code, output, errors = await finished(process)
+    assert (code, output) == (1, "")
+    assert "--port" in errors and "Traceback" not in errors
+    assert fake_docker.records() == []
+
+
+def is_gone(pid: int) -> bool:
+    try:
+        status = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return True
+    return status.rpartition(")")[2].split()[0] == "Z"
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("watch", ["lines", "hang"])
+async def test_ctrl_c(fake_docker, tmp_path, watch, number):
+    fake_docker.set(watch=watch)
+    fake_docker.lines(HELLO, STATE)
+    port = free_port()
+    url = f"http://127.0.0.1:{port}"
+    async with command("--port", str(port), str(folder_of_machine(tmp_path))) as process:
+        await first_line(process)
+        async with aiohttp.ClientSession() as client, client.ws_connect(f"{url}/ws", origin=url) as ws:
+            with jammed_page(port):
+                view = await next_view(ws)
+                while watch == "lines" and view["state"] is None:
+                    view = await next_view(ws)
+                async with asyncio.timeout(5):
+                    while not fake_docker.calls("exec") or (
+                            watch == "hang" and not any("child" in each for each in fake_docker.records())):
+                        await asyncio.sleep(0.02)
+                sent = time.monotonic()
+                process.send_signal(number)
+                closing = await ws.receive(timeout=2)
+                code, _, errors = await finished(process)
+                assert time.monotonic() - sent < 2.0
+    assert closing.type == aiohttp.WSMsgType.CLOSE and closing.data == 1001
+    assert (code, errors) == (0, "")
+    pids = [each.get("pid", each.get("child")) for each in fake_docker.records()]
+    async with asyncio.timeout(2):
+        while not all(is_gone(pid) for pid in pids):
+            await asyncio.sleep(0.02)
+
+
+async def test_failure_of_the_watcher_ends_the_tool(fake_docker, tmp_path, monkeypatch, caplog, capsys):
+    def broken(self, line):
+        raise RuntimeError("broken on purpose")
+
+    monkeypatch.setattr(Session, "feed", broken)
+    fake_docker.lines(HELLO)
+    async with asyncio.timeout(10):
+        code = await tool.serve(load_equipment(folder_of_machine(tmp_path)), free_port())
+    assert code == 1
+    assert "broken on purpose" in caplog.text
+    assert "終了します" in capsys.readouterr().err
+    assert all(is_gone(each["pid"]) for each in fake_docker.calls("exec"))

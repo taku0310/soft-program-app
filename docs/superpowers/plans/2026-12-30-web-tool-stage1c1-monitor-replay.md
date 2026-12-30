@@ -402,7 +402,7 @@ git commit -m "Rebuild any recorded scan from the changes"
 - 送る先が詰まったWebSocketは、2秒で切る。ほかの画面を待たせない。
 - 起動すると `http://127.0.0.1:8100/` を標準出力に出す。ポートが使われていれば、`--port` を勧める文を出して終了コード1。設備フォルダの誤りは、文を出して終了コード2。Ctrl+C で、2秒以内に `softplc-watch` を残さず終わる。
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 | 試験 | 確かめること |
 |---|---|
@@ -417,15 +417,22 @@ git commit -m "Rebuild any recorded scan from the changes"
 | `test_static_stays_inside` | `/static/../server.py` と `/static/%2e%2e/server.py` は404 |
 | `test_port_in_use`、`test_ctrl_c` | 上の終了コードと、偽の `softplc-watch` が残らないこと |
 
-- [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k server`。Expected: FAIL
-- [ ] **Step 3: 実装する**
-- [ ] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
-- [ ] **Step 5: コミット**
+- [x] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k server`。Expected: FAIL
+- [x] **Step 3: 実装する**
+- [x] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
+- [x] **Step 5: コミット**
 
 ```bash
 git add webtool
 git commit -m "Serve the session to a browser on this computer"
 ```
+
+計画からの変更（Task 4）:
+
+- `softplc-watch` を動かし続ける処理が例外で終わったら、古い値を出し続けないように、記録を残して終了コード1で終わる。`SIGTERM` でも `Ctrl+C` と同じく終わる。
+- 信号名ファイルは `GET /api/machine` のたびに読み直す。作り直したあと、ツールを起動し直さなくてよい。
+- 変える口はまだないので、`test_every_changing_route_checks_origin` は試験の中で POST の口を足して確かめる。
+- `test_listens_on_loopback_only` は `/proc` を読むので、Linux でしか通らない。
 
 ---
 
