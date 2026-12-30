@@ -474,7 +474,7 @@ git commit -m "Serve the session to a browser on this computer"
 
 名前や値は `textContent` で入れる。`innerHTML` を使わない。操作はすべてキーボードでもできるようにし、ボタンと入力に名前を付ける。
 
-- [ ] **Step 1: 失敗する試験を書く** — 偽の Docker でツールを起動し、Chromium で開く。環境変数 `SOFTPLC_TOOL_CHROMIUM` があれば、その実行ファイルを使う
+- [x] **Step 1: 失敗する試験を書く** — 偽の Docker でツールを起動し、Chromium で開く。環境変数 `SOFTPLC_TOOL_CHROMIUM` があれば、その実行ファイルを使う
 
 | 試験 | 確かめること |
 |---|---|
@@ -496,15 +496,26 @@ git commit -m "Serve the session to a browser on this computer"
 | `test_layout_1024` | 1024×768 で、`document.documentElement.scrollWidth` が1024以下。一番下の帯が見えている |
 | `test_keyboard` | Tab と Enter だけで、停止の履歴の2件目を開ける |
 
-- [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k page_monitor`。Expected: FAIL
-- [ ] **Step 3: 実装する**
-- [ ] **Step 4: 試験を通し、画面の画像を見る** — Run: 同じ。Expected: PASS。停止中、運転中、更新が止まった画面を1440×900 で撮り、見本と並べて配置を比べる
-- [ ] **Step 5: コミット**
+- [x] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k page_monitor`。Expected: FAIL
+- [x] **Step 3: 実装する**
+- [x] **Step 4: 試験を通し、画面の画像を見る** — Run: 同じ。Expected: PASS。停止中、運転中、更新が止まった画面を1440×900 で撮り、見本と並べて配置を比べる
+- [x] **Step 5: コミット**
 
 ```bash
 git add webtool
 git commit -m "Show why the PLC stopped and what it is waiting for"
 ```
+
+計画からの変更（Task 5）:
+
+- `js/dom.js` を足した。文字を `textContent` だけで入れる処理と、変わったところだけを書き換える処理を、画面と部品で共用するため。
+- `matchConditions(stop, state, conds)` に、条件の定義（`hello.conds`）を渡す引数を足した。`stop` と `state` の行には、条件の名前と「必要」の値がないため。返す値には `name` と `kind` も入れ、`atStop` と `now` は `{value, ok}`（今がなければ `null`）にした。
+- `trust` の返す値に `answering` を足した。通信プロセスが応答していないときは、接続状態のバイトが固まっているので、一番下に接続数を出さず「応答なし」と出す。
+- 組のうち1つでも成立していれば、その組のほかの条件には「未成立」の文字だけを付け、赤くせず、下に置く。止まった原因ではないため。
+- 更新が止まっているときは、「今の停止」「今の状態」ではなく「最後に届いた状態」と出す。
+- リプレイのモードとツリーの項目は、まだ働かないので出さない。Task 6 で足す。それまで、停止の履歴を選ぶとモニタに「過去の停止」として出し、「今の値に戻る」で戻る。
+- 接続の文、「更新が止まっています」、「入力の値は信用できない」は、どの画面でも出るように、中央の画面の外（`statusbar.js`）で出す。
+- 試験の偽の `docker` に `#follow`（あとから足した行も流す）を、`conftest.py` にツールと Chromium を起動する部品を足した。
 
 ---
 

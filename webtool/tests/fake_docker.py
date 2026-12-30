@@ -14,6 +14,7 @@ lines.jsonl is written out line by line, except for these:
   #stderr T   write T to standard error
   #flood N    write N bytes to standard error
   #exit N     exit with code N
+  #follow     from here on, also write what is appended to the file later
 At its end the fake waits until standard input closes, as softplc-watch does.
 """
 
@@ -90,12 +91,26 @@ def directive(line: str) -> None:
 def stream_lines() -> None:
     reader = threading.Thread(target=end_with_stdin)
     reader.start()
-    for line in (FOLDER / "lines.jsonl").read_text().splitlines():
-        if line.startswith("#"):
-            directive(line)
-        else:
-            print(line, flush=True)
+    with (FOLDER / "lines.jsonl").open() as file:
+        for line in file:
+            if line.startswith("#follow"):
+                follow(file)
+            elif line.startswith("#"):
+                directive(line.rstrip("\n"))
+            else:
+                print(line, end="", flush=True)
     reader.join()
+
+
+def follow(file) -> None:
+    rest = ""
+    while True:  # until standard input closes
+        rest += file.readline()
+        if rest.endswith("\n"):
+            print(rest, end="", flush=True)
+            rest = ""
+        else:
+            time.sleep(0.01)
 
 
 def watch(scenario: dict, service: str) -> None:

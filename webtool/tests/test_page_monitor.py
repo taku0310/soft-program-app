@@ -1,0 +1,441 @@
+# SPDX-License-Identifier: Apache-2.0
+import re
+from urllib.parse import urlsplit
+
+import pytest
+from playwright.sync_api import expect
+
+from scenarios import CONNECTED, DEVICE_COLUMNS, RUNNING, STOPPED, cond, diag, hello
+
+
+def show(tool, page) -> None:
+    tool.plc.run()
+    tool.start()
+    page.goto(tool.url)
+
+
+def rows(page, table: str) -> list[list[str]]:
+    """The texts of the cells, read at one moment."""
+    return page.locator(f"{table} tbody tr[data-row]").evaluate_all(
+        "rows => rows.map(row => [...row.cells].filter(cell => !cell.hidden).map(cell => (cell.querySelector('.name') || cell).textContent))")
+
+
+def expect_rows(page, table: str, expected: list[list[str]]) -> None:
+    lines = [re.compile("^" + ".*".join(map(re.escape, row)) + "$") for row in expected]
+    expect(page.locator(f"{table} tbody tr[data-row]")).to_have_text(lines)
+    assert rows(page, table) == expected
+
+
+def watched(page, address: str):
+    return page.locator(f'#watch tr[data-address="{address}"] [data-cell="value"]')
+
+
+# --- stopped ---
+
+
+def test_stopped(tool, page):
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page)
+    expect(page.locator("#title")).to_have_text("工程「確認待ち」で止まりました")
+    expect(page.locator("#which")).to_have_text("今の停止")
+    expect(page.locator("#when")).to_contain_text("13:42:07.310")
+    expect(page.locator("#causes li")).to_have_text(["時間切れ"])
+    expect(page.locator("#together")).to_be_hidden()
+    expect(page.locator("#limit")).to_have_text("制限 0.3秒、経過 0.3秒")
+    expect_rows(page, "#conditions", [["確認", "ON", "OFF", "OFF"], ["リモートI/O接続", "接続中", "接続中", "接続中"]])
+    expect(page.locator("#conditions tr[data-unmet]")).to_have_count(1)
+    expect(page.locator("#conditions tr[data-unmet]")).to_contain_text("未成立")
+    expect(page.locator("#recovery li")).to_have_text(["再起動する"])
+    expect(page.locator("#status-state")).to_have_text("異常で停止")
+    expect(page.locator("#status-io")).to_have_text("リモートI/O 1/1 接続")
+    expect(page.locator("#status-scan")).to_have_text("スキャン 10 ms（最大 5.2 ms 使用）")
+    expect(page.locator("#status-age")).to_have_text(re.compile(r"^最終更新 0\.\d秒前$"))
+    expect(page.locator("#history tbody tr")).to_have_count(1)
+    expect(page.locator("#history tbody tr")).to_contain_text("13:42:07.310")
+
+
+def test_two_causes(tool, page):
+    tool.plc.begin()
+    tool.plc.stop(41, diag={**STOPPED, "causes": [1, 2]})
+    show(tool, page)
+    expect(page.locator("#causes li")).to_have_text(["時間切れ", "停止ボタンが押された"])
+    expect(page.locator("#together")).to_have_text("同時に起きた原因（順番はわかりません）")
+    expect(page.locator("#recovery li")).to_have_text(["再起動する", "ボタンを戻してから、再起動する"])
+
+
+def test_same_recovery_once(tool, page):
+    causes = [{"id": 1, "text": "一", "recovery": "再起動する"}, {"id": 2, "text": "二", "recovery": "再起動する"}]
+    tool.plc.begin(hello(causes=causes))
+    tool.plc.stop(41, diag={**STOPPED, "causes": [1, 2]})
+    show(tool, page)
+    expect(page.locator("#causes li")).to_have_text(["一", "二"])
+    expect(page.locator("#recovery li")).to_have_text(["再起動する"])
+
+
+def test_now_changes_but_stop_does_not(tool, page):
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page)
+    expect_rows(page, "#conditions", [["確認", "ON", "OFF", "OFF"], ["リモートI/O接続", "接続中", "接続中", "接続中"]])
+    tool.plc.set(diag={**STOPPED, "conds": [cond(1, "ON", True), CONNECTED]})
+    expect_rows(page, "#conditions", [["確認", "ON", "OFF", "ON"], ["リモートI/O接続", "接続中", "接続中", "接続中"]])
+
+
+def test_conditions_missing_now(tool, page):
+    tool.plc.begin()
+    tool.plc.stop(41)
+    tool.plc.set(diag={**STOPPED, "conds": [CONNECTED]})
+    show(tool, page)
+    expect_rows(page, "#conditions", [["確認", "ON", "OFF", "不明"], ["リモートI/O接続", "接続中", "接続中", "接続中"]])
+
+
+def test_same_condition_in_two_groups(tool, page):
+    conds = [{"id": number, "name": name, "required": "ON"} for number, name in ((8, "甲"), (9, "乙"), (7, "丙"))]
+    at_stop = [cond(9, "A1", False, group=1), cond(8, "A2", False, group=1),
+               cond(7, "B1", False, group=2), cond(9, "B2", True, group=2)]
+    now = [cond(9, "D2", True, group=2), cond(7, "D1", False, group=2),
+           cond(8, "C2", False, group=1), cond(9, "C1", False, group=1)]
+    tool.plc.begin(hello(conds=conds))
+    tool.plc.stop(41, diag={**STOPPED, "conds": at_stop})
+    tool.plc.set(diag={**STOPPED, "conds": now})
+    show(tool, page)
+    expect_rows(page, "#conditions", [
+        ["乙", "ON", "A1", "C1"], ["甲", "ON", "A2", "C2"], ["丙", "ON", "B1", "D1"], ["乙", "ON", "B2", "D2"],
+    ])
+    expect(page.locator("#conditions tr[data-group]")).to_have_text(
+        [re.compile("^次のどれか1つ"), re.compile("^次のどれか1つ")])
+
+
+def test_past_stop(tool, page):
+    """A stop of the PLC before, with the names it had, beside the live state of the new one."""
+    tool.plc.begin()
+    tool.plc.stop(41)
+    tool.plc.tick()
+    show(tool, page)
+    expect(page.locator("#which")).to_have_text("今の停止")
+    steps = [{"id": 2, "name": "別の工程", "limit_us": 0}]
+    tool.plc.boot(hello(boot="00000000000000b2", steps=steps), i=b"\x01\x01\x00", diag=RUNNING)
+    expect(page.locator("#title")).to_have_text("運転中：工程「別の工程」")
+    expect(page.locator("#conditions")).to_be_hidden()
+    page.locator("#history tbody tr").click()
+    expect(page.locator("#title")).to_have_text("工程「確認待ち」で止まりました")
+    expect(page.locator("#which")).to_have_text("過去の停止")
+    expect_rows(page, "#conditions", [["確認", "ON", "OFF"], ["リモートI/O接続", "接続中", "接続中"]])
+    page.get_by_role("button", name="今の値に戻る").click()
+    expect(page.locator("#title")).to_have_text("運転中：工程「別の工程」")
+
+
+def test_late_answer_is_dropped(tool, page):
+    """The first answer about the stops comes after the second."""
+    held = []
+
+    def answer(route):
+        if held:
+            route.continue_()
+        else:
+            held.append((route, route.fetch()))
+
+    page.route("**/api/stops", answer)
+    tool.plc.begin()
+    show(tool, page)
+    expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
+    tool.plc.stop()
+    expect(page.locator("#which")).to_have_text("今の停止")
+    expect(page.locator("#history tbody tr")).to_have_count(1)
+    route, late = held[0]
+    assert late.json()["items"] == []
+    with page.expect_event("requestfinished", lambda request: request.url.endswith("/api/stops")):
+        route.fulfill(response=late)
+    page.wait_for_timeout(300)
+    expect(page.locator("#history tbody tr")).to_have_count(1)
+
+
+# --- running, waiting, no diagnostics ---
+
+
+def expect_running(page) -> None:
+    expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
+    expect(page.locator("#elapsed")).to_have_text("経過時間 0.1秒")
+    expect(page.locator("#limit")).to_have_text("制限時間 0.3秒")
+    expect_rows(page, "#advance", [["確認", "ON", "OFF"]])
+    expect_rows(page, "#keep", [["リモートI/O接続", "接続中", "接続中"]])
+    expect(page.locator("#status-state")).to_have_text("運転中")
+    expect(watched(page, "%IX1.0")).to_have_text("ON")
+    expect(watched(page, "%QX1.7")).to_have_text("OFF")
+
+
+def test_running(tool, page):
+    tool.plc.begin()
+    show(tool, page)
+    expect_running(page)
+    tool.plc.set(diag=diag("running", 1, 5_000_000, [CONNECTED]))
+    expect(page.locator("#title")).to_have_text("運転中：工程「準備」")
+    expect(page.locator("#limit")).to_have_text("制限時間 なし")
+    expect(page.locator("#elapsed")).to_have_text("経過時間 5.0秒")
+
+
+def test_wait_link(tool, page):
+    devices = [f"192.0.2.{number} {DEVICE_COLUMNS}" for number in (10, 11, 12)]
+    tool.plc.begin(hello(devices=devices), i=b"\x01\x00\x02", diag=diag("wait_link"))
+    show(tool, page)
+    expect(page.locator("#title")).to_have_text("リモートI/Oの接続を待っています")
+    expect_rows(page, "#devices", [["192.0.2.10", "接続中"], ["192.0.2.11", "未接続"], ["192.0.2.12", "切断"]])
+    expect(page.locator("#status-state")).to_have_text("接続待ち")
+    expect(page.locator("#status-io")).to_have_text("リモートI/O 1/3 接続")
+
+
+def test_no_diagnostics(tool, page):
+    tool.plc.begin(diag=diag("none"))
+    show(tool, page)
+    expect(page.locator("#title")).to_have_text("停止診断の情報がないプログラム")
+    expect(watched(page, "%IX1.0")).to_have_text("ON")
+
+
+def test_frozen_health_byte(tool, page):
+    tool.plc.begin(io_fault_run=150)
+    show(tool, page)
+    expect(page.locator("#distrust")).to_contain_text("入力の値は信用できない")
+    expect(page.locator("#distrust")).to_contain_text("通信プロセスが応答していません")
+    expect(page.locator("#status-io")).to_have_text("リモートI/O 応答なし（全 1台）")
+    expect(page.locator("#watch [data-untrusted]")).to_have_count(1)  # not the output
+    tool.plc.set(io_fault_run=9)
+    expect(page.locator("#distrust")).to_be_hidden()
+    expect(page.locator("#watch [data-untrusted]")).to_have_count(0)
+
+
+# --- the watch list ---
+
+
+def test_watchlist(tool, page):
+    tool.plc.begin(q=b"\x00\x01")
+    show(tool, page)
+    signals = page.locator("#watch tbody tr")
+    expect(signals).to_have_count(2)
+    page.get_by_label("信号を検索").fill("in_a")
+    expect(signals).to_have_count(1)
+    expect(watched(page, "%IX1.0")).to_have_text("ON")
+    page.get_by_label("信号を検索").fill("")
+    address = page.get_by_label("足す番地")
+    address.fill("%qx1.0")
+    address.press("Enter")
+    expect(watched(page, "%QX1.0")).to_have_text("ON")
+    address.fill("%QB1")
+    address.press("Enter")
+    expect(watched(page, "%QB1")).to_have_text("0x01（1）")
+    page.reload()
+    expect(watched(page, "%QX1.0")).to_have_text("ON")
+    address.fill("%IX99.0")
+    address.press("Enter")
+    expect(page.locator("#watch-problem")).to_contain_text("範囲")
+    expect(signals).to_have_count(4)
+    address.fill("IX1")
+    address.press("Enter")
+    expect(page.locator("#watch-problem")).to_contain_text("読めません")
+    expect(signals).to_have_count(4)
+    page.get_by_role("button", name="%QX1.0 を外す").click()
+    expect(signals).to_have_count(3)
+
+
+def test_choose_signals(tool, page):
+    tool.plc.begin()
+    show(tool, page)
+    signals = page.locator("#watch tbody tr")
+    expect(signals).to_have_count(2)
+    page.get_by_role("button", name="表示する信号を選ぶ").click()
+    page.get_by_label("IN_A を表示").uncheck()
+    expect(signals).to_have_count(2)
+    page.get_by_role("button", name="表示する信号を選ぶ").click()
+    expect(signals).to_have_count(1)
+    page.reload()
+    expect(watched(page, "%QX1.7")).to_have_text("OFF")
+    expect(signals).to_have_count(1)
+
+
+def test_signals_do_not_fit(tool, page):
+    tool.plc.begin(hello(input_bytes=3, output_bytes=1), q=b"\x00")
+    show(tool, page)
+    expect(watched(page, "%IB0")).to_have_text("0x01（1）")
+    expect(page.locator("#watch tbody tr")).to_have_count(4)
+    expect(page.locator("#watch-reason")).to_contain_text("動いているPLCは入力 3 バイト・出力 1 バイトです")
+    expect(page.get_by_text("IN_A")).to_have_count(0)
+
+
+# --- old values and lost connections ---
+
+
+def test_stale(tool, page):
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page)
+    value = watched(page, "%IX1.0")
+    expect(value).to_have_text("ON")
+    assert value.get_attribute("data-stale") is None
+    expect(page.locator("#stale")).to_be_hidden()
+    tool.plc.pause()
+    expect(page.locator("#stale")).to_have_text(
+        re.compile(r"更新が止まっています（最終更新 (\d+/\d+ )?\d\d:\d\d:\d\d\.\d{3}）"), timeout=2000)
+    assert value.get_attribute("data-stale") is not None
+    expect(page.locator('#conditions [data-cell="now"][data-stale]')).to_have_count(2)
+    # A watcher that starts again repeats old scans: they are not news.
+    with page.expect_event("websocket", timeout=5000) as sockets:
+        page.reload()
+    with sockets.value.expect_event("framereceived"):
+        pass
+    expect(page.locator("#stale")).to_be_visible()
+    with sockets.value.expect_event("framereceived", timeout=2000):
+        tool.plc.tick(-10)
+    page.wait_for_timeout(300)
+    expect(page.locator("#stale")).to_be_visible(timeout=1)
+    tool.plc.run()
+    expect(page.locator("#stale")).to_be_hidden()
+    assert value.get_attribute("data-stale") is None
+
+
+BUILD = "docker compose up -d --build"
+
+
+@pytest.mark.parametrize(("lines", "scenario", "message", "command"), [
+    ([], {"watch": "hang"}, "PLCにつないでいます", None),
+    ([{"v": 1, "type": "stalled", "reason": "x"}], {}, "PLCのスキャンが止まっています", None),
+    ([{"v": 1, "type": "waiting", "reason": "x"}], {},
+     "PLCの記録が見つかりません。起動の途中か、設定に trace = on がありません", None),
+    ([{"v": 2, "type": "hello"}], {}, "ツールとPLCの版が合いません。イメージを作り直してください", BUILD),
+    ([], {"watch": "missing"}, "PLCの版が古く、記録を読む道具が入っていません。イメージを作り直してください", BUILD),
+    ([{"v": 1, "type": "error", "reason": "io"}, "#stderr 読めない理由", "#exit 1"], {}, "PLCの記録を読めません", None),
+    ([], {"container": "restarting"}, "PLCが起動できず、再起動を繰り返しています",
+     "docker compose logs --tail 20 softplc"),
+    ([], {"container": "exited"}, "PLCは停止しています", "docker compose up -d"),
+    ([], {"daemon": "down"}, "Dockerを使えません", None),
+], ids=["connecting", "stalled", "no_trace", "incompatible", "no_watch", "unreadable", "crash_loop", "stopped",
+        "docker_error"])
+def test_connection_messages(tool, page, request, lines, scenario, message, command):
+    tool.docker.lines(*lines)
+    tool.docker.set(**scenario)
+    tool.start()
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page.goto(tool.url)
+    kind = request.node.callspec.id
+    expect(page.locator("#connection")).to_have_attribute("data-kind", kind, timeout=8000)
+    expect(page.locator("#connection-message")).to_have_text(message)
+    if command:
+        expect(page.locator("#connection-command")).to_have_text(command)
+        page.get_by_role("button", name="コマンドを写す").click()
+        expect(page.get_by_text("写しました")).to_be_visible()
+        assert page.evaluate("navigator.clipboard.readText()") == command
+    else:
+        expect(page.locator("#connection-command")).to_be_hidden()
+    detail = {"unreadable": "読めない理由", "docker_error": "Cannot connect to the Docker daemon"}.get(kind)
+    if detail:
+        expect(page.locator("#connection-detail")).to_contain_text(detail)
+
+
+def test_page_reconnects(tool, page):
+    tool.plc.begin()
+    show(tool, page)
+    expect(watched(page, "%IX1.0")).to_have_text("ON")
+    tool.stop()
+    expect(page.locator("#stale")).to_be_visible(timeout=2000)
+    expect(page.locator("#connection")).to_have_attribute("data-kind", "no_tool")
+    tool.plc.set(i=b"\x01\x00\x00")
+    tool.start()
+    expect(watched(page, "%IX1.0")).to_have_text("OFF", timeout=5000)
+    expect(page.locator("#connection")).to_be_hidden()
+    expect(page.locator("#stale")).to_be_hidden()
+    tool.plc.stop()
+    expect(page.locator("#title")).to_have_text("工程「確認待ち」で止まりました")
+
+
+def test_unknown_lines(tool, page):
+    tool.plc.begin()
+    tool.plc.write(
+        {"v": 1, "type": "future", "items": [1]},
+        {"v": 1, "type": "events", "lost": 0, "items": [[1_000, 1, 50_010_000, "T9", 0, 1, 0, 1]]},
+        {"v": 1, "type": "events", "lost": 0, "items": [[1_001, 1, 50_010_000, 77, 0, 1, 0, 1]]},
+    )
+    show(tool, page)
+    expect_running(page)
+
+
+# --- names, requests, layout, keyboard ---
+
+
+def test_names_are_text(tool, page):
+    evil, long = "<img src=x onerror=alert(1)>", "W" * 60
+    tool.plc.begin(hello(
+        steps=[{"id": 2, "name": evil, "limit_us": 0}, {"id": 3, "name": long, "limit_us": 0}],
+        conds=[{"id": 1, "name": long, "required": long[:31]}], causes=[{"id": 1, "text": long * 3, "recovery": long}],
+    ))
+    (tool.folder / "signals.json").write_text(
+        (tool.folder / "signals.json").read_text(encoding="utf-8").replace("IN_A", long), encoding="utf-8")
+    tool.plc.stop(41)
+    tool.plc.stop(diag={**STOPPED, "step": 3})
+    show(tool, page)
+    expect(page.locator("#title")).to_have_text(f"工程「{long}」で止まりました")
+    expect(watched(page, "%IX1.0")).to_be_visible()
+    for box in ("html", "#center", "#history-body", "#watch-body"):
+        wide, seen = page.locator(box).evaluate("box => [box.scrollWidth, box.clientWidth]")
+        assert wide <= seen, box
+    page.locator("#history tbody tr").nth(1).click()
+    expect(page.locator("#title")).to_have_text(f"工程「{evil}」で止まりました")
+    expect(page.locator("#history tbody tr").nth(1)).to_contain_text(evil)
+    expect(page.locator("img")).to_have_count(0)
+
+
+def test_no_outside_requests(tool, page):
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
+    page.on("websocket", lambda socket: asked.append(socket.url))
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page)
+    expect(page.locator("#title")).to_have_text("工程「確認待ち」で止まりました")
+    assert {urlsplit(url).hostname for url in asked} == {"127.0.0.1"}
+    assert {urlsplit(url).scheme for url in asked} == {"http", "ws"}
+
+
+def test_layout_1024(tool, page):
+    page.set_viewport_size({"width": 1024, "height": 768})
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page)
+    expect(page.locator("#title")).to_have_text("工程「確認待ち」で止まりました")
+    assert page.evaluate("document.documentElement.scrollWidth") <= 1024
+    expect(page.locator("#status")).to_be_in_viewport(ratio=1)
+
+
+def test_keyboard(tool, page):
+    tool.plc.begin()
+    tool.plc.stop(41)
+    tool.plc.set(diag=diag("running", 1))
+    tool.plc.stop(diag={**STOPPED, "step": 1})
+    show(tool, page)
+    expect(page.locator("#title")).to_have_text("工程「準備」で止まりました")
+    second = page.locator("#history tbody tr").nth(1)
+    expect(second).to_contain_text("確認待ち")
+    for _ in range(30):
+        page.keyboard.press("Tab")
+        if second.evaluate("row => row.contains(document.activeElement)"):
+            break
+    page.keyboard.press("Enter")
+    expect(page.locator("#title")).to_have_text("工程「確認待ち」で止まりました")
+    expect(page.locator("#which")).to_have_text("過去の停止")
+    assert second.evaluate("row => row.contains(document.activeElement)")  # still there after the drawing
+
+
+def test_typing_is_not_disturbed(tool, page):
+    """Views arrive all the time: they must not take the focus, the text or the place in a list."""
+    tool.plc.begin()
+    for _ in range(30):
+        tool.plc.set(diag=RUNNING)
+        tool.plc.stop()
+    show(tool, page)
+    expect(page.locator("#history tbody tr")).to_have_count(30)
+    page.locator("#history-body").evaluate("box => box.scrollTop = 200")
+    page.get_by_label("足す番地").click()
+    page.keyboard.type("%QX1", delay=100)
+    tool.plc.set(i=b"\x01\x00\x00")
+    expect(watched(page, "%IX1.0")).to_have_text("OFF")
+    page.keyboard.type(".0")
+    expect(page.get_by_label("足す番地")).to_have_value("%QX1.0")
+    assert page.locator("#history-body").evaluate("box => box.scrollTop") == 200

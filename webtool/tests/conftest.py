@@ -1,10 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import os
+import shutil
+import socket
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import sync_playwright
+
+from scenarios import Plc
 
 
 def pytest_runtest_setup(item):
@@ -54,3 +60,63 @@ def fake_docker(tmp_path, monkeypatch) -> FakeDocker:
     program.chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
     return FakeDocker(folder)
+
+
+class Tool:
+    """The tool as a process of its own, with a fake PLC behind the fake `docker`."""
+
+    def __init__(self, folder: Path, docker: FakeDocker) -> None:
+        self.folder = folder
+        self.docker = docker
+        self.plc = Plc(docker.folder / "lines.jsonl")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        self.url = f"http://127.0.0.1:{self.port}/"
+        self._process: subprocess.Popen | None = None
+
+    def start(self) -> None:
+        self._process = subprocess.Popen(
+            [sys.executable, "-m", "softplc_tool", "--port", str(self.port), str(self.folder)],
+            stdout=subprocess.PIPE, text=True,
+        )
+        assert self._process.stdout.readline() == f"http://127.0.0.1:{self.port}/\n"
+
+    def stop(self) -> None:
+        if self._process:
+            self._process.terminate()
+            self._process.communicate(timeout=10)
+            self._process = None
+
+
+@pytest.fixture
+def tool(tmp_path, fake_docker):
+    """Not started yet: the test first says what the PLC does."""
+    folder = tmp_path / "repo" / "machines" / "test-line"
+    shutil.copytree(Path(__file__).parent / "data" / "equipment", folder)
+    tool = Tool(folder, fake_docker)
+    yield tool
+    tool.plc.pause()
+    tool.stop()
+
+
+@pytest.fixture(scope="module")
+def chromium():
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.environ.get("SOFTPLC_TOOL_CHROMIUM"))
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def page(chromium):
+    """An empty page. What the page's own code does wrong fails the test."""
+    context = chromium.new_context(viewport={"width": 1440, "height": 900}, locale="ja-JP", timezone_id="Asia/Tokyo")
+    page = context.new_page()
+    page.set_default_timeout(5000)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if "Content Security Policy" in message.text else None)
+    yield page
+    context.close()
+    assert errors == []

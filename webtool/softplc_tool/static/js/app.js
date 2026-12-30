@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: Apache-2.0
+// Starts the page: what it knows (the store), the connection to the tool, and the frame around the views.
+
+import { drawList, el, setAttribute, setText } from "./dom.js";
+import { bytesOf } from "./model.js";
+import * as history from "./panels/history.js";
+import * as statusbar from "./panels/statusbar.js";
+import * as watchlist from "./panels/watchlist.js";
+import { monitor } from "./views/monitor.js";
+
+const STALE_MS = 1000;
+const RETRY_MS = 1000;
+const ANSWER_MS = 5000;
+// How often the age is looked at when nothing arrives.
+const LOOK_MS = 200;
+const NO_TOOL = {
+  kind: "no_tool", message: "ツールとの通信が切れています。ツールが動いているか確かめてください。自動でつなぎ直します",
+  command: null, detail: null,
+};
+
+const VIEWS = { monitor };
+const MODES = [{ label: "モニタ", view: "monitor" }];
+const TABS = { monitor: "停止診断" };
+
+/** The tree. An item without a view is only text; one that is disabled comes in a later stage. */
+function treeItems({ machine }) {
+  return [
+    { label: machine?.name ?? "", view: null, disabled: false },
+    { label: "停止診断", view: "monitor", disabled: false },
+    { label: signalsLabel(machine), view: null, disabled: false },
+    { label: "ST（段階2で追加）", view: null, disabled: true },
+    { label: "ラダー（段階4で追加）", view: null, disabled: true },
+  ];
+}
+
+function signalsLabel(machine) {
+  if (!machine) return "信号名";
+  if (machine.signals_problem) return `信号名：使えません。${machine.signals_problem}`;
+  return machine.signals.length ? `信号名 ${machine.signals.length}件` : "信号名：なし";
+}
+
+async function getJson(path) {
+  const answer = await fetch(path, { signal: AbortSignal.timeout(ANSWER_MS) });
+  if (!answer.ok) throw Object.assign(new Error(`${path}: ${answer.status}`), { status: answer.status });
+  return answer.json();
+}
+
+/** Asks again and again until there is an answer, and drops every answer but that to the newest question. */
+class Question {
+  #asked = 0;
+
+  constructor(path, take, wanted) {
+    Object.assign(this, { path, take, wanted });
+  }
+
+  async ask() {
+    const mine = ++this.#asked;
+    try {
+      const answer = await getJson(this.path);
+      if (mine === this.#asked) this.take(answer);
+    } catch {
+      setTimeout(() => {
+        if (mine === this.#asked && this.wanted()) this.ask();
+      }, RETRY_MS);
+    }
+  }
+}
+
+class Store {
+  view = "monitor";
+  connection = { kind: "connecting", message: "ツールにつないでいます", command: null, detail: null };
+  boot = null;
+  state = null;     // the newest state line
+  image = null;     // its bytes: {i, q}
+  machine = null;   // /api/machine
+  stops = [];       // the items of /api/stops
+  chosen = null;    // the key of the stop someone opened, or null for what is now
+  #records = new Map();  // by key: {status: "loading" | "ready" | "missing", stop, hello}
+  #connected = false;
+  #revision = null;       // of the history, as the newest view says
+  #stopsRevision = null;  // that of `stops`
+  #machineBoot;           // the boot the machine was last asked for
+  #newest = null;         // {boot, scan} of the newest scan so far, and when it arrived by both clocks
+  #askMachine = new Question("/api/machine", (answer) => {
+    this.machine = answer;
+    this.changed();
+  }, () => this.#connected);
+  #askStops = new Question("/api/stops", (answer) => {
+    this.stops = answer.items;
+    this.#stopsRevision = answer.revision;
+    this.changed();
+  }, () => this.#connected);
+
+  constructor(draw) {
+    this.draw = draw;
+  }
+
+  /** Has the page drawn once, however often this is called before the next frame. */
+  changed() {
+    this.#loadRecord(this.shownStop()?.key);
+    this.draw();
+  }
+
+  /** What /ws sent. */
+  take(view) {
+    if (view.type !== "view") return;
+    const reconnected = !this.#connected;
+    this.#connected = true;
+    this.connection = view.connection;
+    this.boot = view.boot;
+    this.#takeState(view);
+    if (reconnected || this.#machineBoot !== view.boot) {
+      this.#machineBoot = view.boot;
+      this.#askMachine.ask();
+    }
+    // A tool that was started again counts from 0 again.
+    if (reconnected) {
+      this.#stopsRevision = null;
+      for (const [key, { status }] of this.#records) if (status === "missing") this.#records.delete(key);
+    }
+    if (reconnected || this.#revision !== view.stops) this.#askStops.ask();
+    this.#revision = view.stops;
+    this.changed();
+  }
+
+  disconnected() {
+    this.#connected = false;
+    this.connection = NO_TOOL;
+    this.changed();
+  }
+
+  #takeState({ state, age_ms: age }) {
+    this.state = state;
+    this.image = state && { i: bytesOf(state.i), q: bytesOf(state.q) };
+    if (!state) return;
+    // The same scan can be sent again, and a watcher that starts again repeats old ones.
+    const last = this.#newest;
+    if (last && last.boot === this.boot && state.scan <= last.scan) return;
+    this.#newest = { boot: this.boot, scan: state.scan, ticks: performance.now() - age, clock: Date.now() - age };
+  }
+
+  /** Milliseconds since the last new scan, or null if there was none. */
+  get age() {
+    if (!this.#newest) return null;
+    // Some browsers stop the first clock while the computer sleeps, and the second can be set back.
+    return Math.max(performance.now() - this.#newest.ticks, Date.now() - this.#newest.clock, 0);
+  }
+
+  /** The time of day at which the last new scan arrived. */
+  get arrivedAt() {
+    return this.#newest?.clock ?? null;
+  }
+
+  get stale() {
+    return this.age !== null && this.age >= STALE_MS;
+  }
+
+  /** The hello of the PLC the state is from, or null until it is known. */
+  get hello() {
+    return this.machine && this.machine.boot === this.boot ? this.machine.hello : null;
+  }
+
+  /** Whether `stops` is older than the state. */
+  get stopsPending() {
+    return this.#stopsRevision !== this.#revision;
+  }
+
+  /** The stop to show: the chosen one, else that of now, else null.
+   *
+   * {key, item, record, current}: item is from the history and record from its clip, each null until it is there.
+   * Only the newest stop of a PLC that is still stopped is current.
+   */
+  shownStop() {
+    const now = this.state?.diag.state === "stopped" ? this.#newestStop() : null;
+    if (this.chosen !== null) {
+      const item = this.stops.find((each) => each.key === this.chosen) ?? null;
+      return { key: this.chosen, item, record: this.#records.get(this.chosen) ?? null, current: now?.key === this.chosen };
+    }
+    if (this.state?.diag.state !== "stopped") return null;
+    return { key: now?.key ?? null, item: now, record: this.#records.get(now?.key) ?? null, current: true };
+  }
+
+  #newestStop() {
+    const [item] = this.stops;
+    return !this.stopsPending && item?.current && item.boot === this.boot ? item : null;
+  }
+
+  /** Opens a stop, or with null goes back to what is now. */
+  choose(key) {
+    this.chosen = key;
+    this.changed();
+  }
+
+  /** Changes the view in the centre. */
+  show(view) {
+    this.view = view;
+    this.changed();
+  }
+
+  /** Gets what the stop line says. It never changes, so once is enough. */
+  async #loadRecord(key) {
+    if (!key || this.#records.has(key)) return;
+    this.#records.set(key, { status: "loading" });
+    try {
+      const { stop, hello } = await getJson(`/api/clips/${key}?before_ms=0&after_ms=0`);
+      this.#records.set(key, { status: "ready", stop, hello });
+    } catch (error) {
+      if (error.status === 404) this.#records.set(key, { status: "missing" });
+      else setTimeout(() => this.#records.delete(key), RETRY_MS);  // and the next change asks again
+    }
+    this.changed();
+  }
+}
+
+// --- the connection ---
+
+function connect(store) {
+  const socket = new WebSocket(`ws://${location.host}/ws`);
+  socket.addEventListener("message", (event) => store.take(JSON.parse(event.data)));
+  // Also after an attempt that failed.
+  socket.addEventListener("close", () => {
+    store.disconnected();
+    setTimeout(() => connect(store), RETRY_MS);
+  });
+}
+
+// --- the frame ---
+
+const $ = (id) => document.getElementById(id);
+let mounted = null;
+
+function drawFrame(store) {
+  const mode = MODES.find((each) => each.view === store.view).label;
+  setText($("window-title"), `PLCツール − [${mode}: ${store.machine?.name ?? ""}]`);
+  drawList($("modes"), MODES, (item) => item.view, (item) => viewButton(store, item),
+    (button, item) => setAttribute(button, "aria-pressed", String(item.view === store.view)));
+  drawList($("tree"), treeItems(store).map((item, at) => ({ ...item, at })), (item) => item.at,
+    (item) => makeTreeItem(store, item), (element, item) => {
+      setText(element, item.label);
+      setAttribute(element, "aria-current", item.view === store.view ? "true" : null);
+    });
+  setText($("tab"), TABS[store.view]);
+}
+
+function viewButton(store, { label, view }) {
+  const button = el("button", { type: "button" }, label);
+  button.addEventListener("click", () => store.show(view));
+  return button;
+}
+
+function makeTreeItem(store, item) {
+  const element = item.view ? viewButton(store, item) : el("div");
+  element.className = [item.at ? "l1" : "", item.disabled ? "off" : ""].join(" ").trim();
+  if (item.disabled) element.setAttribute("aria-disabled", "true");
+  return element;
+}
+
+function drawCenter(store) {
+  if (mounted !== store.view) {
+    if (mounted) VIEWS[mounted].unmount();
+    $("center").replaceChildren();
+    VIEWS[store.view].mount($("center"), store);
+    mounted = store.view;
+  }
+  VIEWS[store.view].update(store);
+}
+
+function start() {
+  let waiting = false;
+  const store = new Store(() => {
+    if (waiting) return;
+    waiting = true;
+    requestAnimationFrame(() => {
+      waiting = false;
+      // First what says that values are old.
+      for (const draw of [statusbar.update, drawFrame, drawCenter, history.update, watchlist.update]) draw(store);
+    });
+  });
+  statusbar.mount($("status"), $("notices"));
+  history.mount($("history-body"), store);
+  watchlist.mount($("right"), store);
+  connect(store);
+  setInterval(() => store.changed(), LOOK_MS);
+  store.changed();
+}
+
+start();
