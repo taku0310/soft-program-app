@@ -2,10 +2,10 @@
 import asyncio
 import contextlib
 import json
-import os
 import shutil
 import signal
 import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -15,6 +15,7 @@ import pytest
 from aiohttp import web
 
 from softplc_tool import __main__ as tool
+from softplc_tool import server as server_module
 from softplc_tool.equipment import load_equipment
 from softplc_tool.server import make_app
 from softplc_tool.session import Session
@@ -341,11 +342,58 @@ async def test_two_pages(tmp_path, caplog):
                     while (await next_view(ws))["state"]["scan"] != STATE["scan"] + number:
                         pass
                     assert time.monotonic() - sent < 1.0
+                later = asyncio.create_task(next_view(ws, 5.0))
                 await asyncio.sleep(2.5)
                 session.feed(state(12))
-                assert (await next_view(ws, 1.0))["state"]["scan"] == 31
+                assert (await later)["state"]["scan"] == 31
                 assert await was_cut(jammed)
     assert [record for record in caplog.records if record.levelname in ("WARNING", "ERROR")] == []
+
+
+async def test_page_that_stops_reading_is_cut(tmp_path, caplog):
+    session, apps = Session(), []
+    session.feed(HELLO)
+    async with serving(folder_of_machine(tmp_path), session, apps.append) as server:
+        pages = apps[0][server_module._PAGES]
+        async with server.ws() as ws:
+            received = []
+
+            async def collect():
+                while True:  # reading is also what answers the pings
+                    received.append(await ws.receive_json())
+
+            collecting = asyncio.create_task(collect())
+            with jammed_page(server.port) as jammed:
+                started = time.monotonic()
+                cut_after = None
+                # Lines of the usual size, about 550 bytes, as often as a PLC writes them.
+                for number in range(70):
+                    session.feed(state(number))
+                    await asyncio.sleep(0.1)
+                    if cut_after is None and number > 5 and len(pages) == 1:
+                        cut_after = time.monotonic() - started
+                assert cut_after is not None and cut_after < 4.5
+                assert await was_cut(jammed)
+            # The healthy page has lived through several pings.
+            assert not ws.closed and len(pages) == 1
+            assert received[-1]["state"]["scan"] == STATE["scan"] + 69
+            collecting.cancel()
+    assert [record for record in caplog.records if record.levelname in ("WARNING", "ERROR")] == []
+
+
+async def test_failure_while_sending_closes_the_page(tmp_path, monkeypatch, caplog):
+    def broken(session):
+        raise RuntimeError("broken on purpose")
+
+    monkeypatch.setattr(server_module, "_view", broken)
+    apps = []
+    async with serving(folder_of_machine(tmp_path), prepare=apps.append) as server, server.ws() as ws:
+        message = await ws.receive(timeout=2)
+        assert (message.type, message.data) == (aiohttp.WSMsgType.CLOSE, 1011)
+        async with asyncio.timeout(2):
+            while apps[0][server_module._PAGES]:
+                await asyncio.sleep(0.02)
+    assert "broken on purpose" in caplog.text
 
 
 # --- the command ---
@@ -376,40 +424,57 @@ async def first_line(process) -> str:
         return (await process.stdout.readline()).decode().strip()
 
 
-def listening_addresses(pid: int) -> set[str]:
-    """The local addresses the process listens on, as /proc/net/tcp writes them."""
-    inodes = set()
-    for descriptor in Path(f"/proc/{pid}/fd").iterdir():
-        with contextlib.suppress(OSError):
-            inodes.add(os.readlink(descriptor))
-    found = set()
-    for table in ("tcp", "tcp6"):
-        path = Path(f"/proc/{pid}/net/{table}")
-        if table == "tcp6" and not path.exists():  # a kernel without IPv6
-            continue
-        for row in path.read_text().splitlines()[1:]:
-            fields = row.split()
-            if fields[3] == "0A" and f"socket:[{fields[9]}]" in inodes:
-                found.add(fields[1])
-    return found
+def outside_address() -> str | None:
+    """An address of this computer that other computers could use, if it has one."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))  # chooses the address; nothing is sent
+        except OSError:
+            return None
+        address = probe.getsockname()[0]
+    return None if address.startswith(("127.", "0.")) else address
 
 
-async def test_listens_on_loopback_only(fake_docker, tmp_path):
-    folder, port = str(folder_of_machine(tmp_path)), free_port()
-    async with command("--port", str(port), folder) as process:
-        assert await first_line(process) == f"http://127.0.0.1:{port}/"
-        assert listening_addresses(process.pid) == {f"0100007F:{port:04X}"}
-    async with command("--host", "0.0.0.0", folder) as process:
+async def test_listens_on_loopback_only(fake_docker, tmp_path, monkeypatch):
+    folder, port = folder_of_machine(tmp_path), free_port()
+    loop, servers = asyncio.get_running_loop(), []
+    create_server = loop.create_server
+
+    async def recording(*args, **options):
+        servers.append(await create_server(*args, **options))
+        return servers[-1]
+
+    monkeypatch.setattr(loop, "create_server", recording)
+    serving_it = asyncio.create_task(tool.serve(load_equipment(folder), port))
+    try:
+        async with asyncio.timeout(10):
+            while not servers:
+                await asyncio.sleep(0.02)
+        assert [each.getsockname() for server in servers for each in server.sockets] == [("127.0.0.1", port)]
+        if address := outside_address():
+            with pytest.raises(OSError):  # refused, or no answer in time
+                async with asyncio.timeout(2):
+                    await asyncio.open_connection(address, port)
+    finally:
+        serving_it.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await serving_it
+    async with command("--host", "0.0.0.0", str(folder)) as process:
         assert (await finished(process))[0] == 2
 
 
-@pytest.mark.parametrize("arguments", [["--port", "0"], ["--port", "65536"], ["--port", "x"], []])
+@pytest.mark.parametrize("arguments", [["--port", "80"], ["--port", "1023"], ["--port", "65536"], ["--port", "x"], []])
 async def test_wrong_arguments(tmp_path, arguments):
     folder = [str(folder_of_machine(tmp_path))] if arguments else []
     async with command(*arguments, *folder) as process:
         code, output, errors = await finished(process)
     assert (code, output) == (2, "")
     assert "引数" in errors and "Traceback" not in errors
+
+
+@pytest.mark.parametrize("port", ["1024", "65535"])
+async def test_port_range(port):
+    assert tool._arguments(["--port", port, "folder"]).port == int(port)
 
 
 async def test_wrong_equipment_folder(tmp_path):
@@ -432,14 +497,12 @@ async def test_port_in_use(fake_docker, tmp_path):
 
 
 def is_gone(pid: int) -> bool:
-    try:
-        status = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return True
-    return status.rpartition(")")[2].split()[0] == "Z"
+    """Ended, though perhaps not yet reaped."""
+    status = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+    return status.stdout.strip()[:1] in ("", "Z")
 
 
-@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 @pytest.mark.parametrize("watch", ["lines", "hang"])
 async def test_ctrl_c(fake_docker, tmp_path, watch, number):
     fake_docker.set(watch=watch)

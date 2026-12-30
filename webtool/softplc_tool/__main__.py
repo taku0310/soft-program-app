@@ -18,7 +18,10 @@ from .session import Session
 from .watcher import Watcher
 
 PORT = 8100
-PORT_MAX = 65535
+# Ctrl+C, being stopped, and the terminal window being closed.
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+# Not below 1024: at 80 the browser leaves the port out of Host and Origin, and everything would be refused.
+PORT_MIN, PORT_MAX = 1024, 65535
 # There is no option for this: the tool has no authentication.
 ADDRESS = "127.0.0.1"
 # Ending takes 2 s at most. softplc-watch gets the first part to end by itself before it is killed,
@@ -35,8 +38,8 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _port(text: str) -> int:
-    if not (text.isascii() and text.isdigit() and 1 <= int(text) <= PORT_MAX):
-        raise argparse.ArgumentTypeError(f"1 から {PORT_MAX} の番号にしてください")
+    if not (text.isascii() and text.isdigit() and PORT_MIN <= int(text) <= PORT_MAX):
+        raise argparse.ArgumentTypeError(f"{PORT_MIN} から {PORT_MAX} の番号にしてください")
     return int(text)
 
 
@@ -60,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 async def serve(equipment: Equipment, port: int) -> int:
-    """Serves until Ctrl+C or SIGTERM. Returns the exit code."""
+    """Serves until one of STOP_SIGNALS. Returns the exit code."""
     session = Session()
     runner = web.AppRunner(make_app(equipment, session, port), access_log=None, shutdown_timeout=REQUEST_SECONDS)
     await runner.setup()
@@ -87,7 +90,7 @@ async def _watch_until_told_to_stop(watcher: Watcher) -> int:
     """`docker` has a process group of its own, so Ctrl+C does not reach it: the Watcher has to end it."""
     loop = asyncio.get_running_loop()
     told = asyncio.Event()
-    for number in (signal.SIGINT, signal.SIGTERM):
+    for number in STOP_SIGNALS:
         loop.add_signal_handler(number, told.set)
     watching = asyncio.create_task(watcher.run())
     stopping = asyncio.create_task(told.wait())
@@ -102,7 +105,7 @@ async def _watch_until_told_to_stop(watcher: Watcher) -> int:
     finally:
         stopping.cancel()
         await _end(watching)
-        for number in (signal.SIGINT, signal.SIGTERM):
+        for number in STOP_SIGNALS:
             loop.remove_signal_handler(number)
 
 

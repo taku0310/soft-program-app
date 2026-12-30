@@ -2,8 +2,8 @@
 """Serves the session to a browser on this computer: the pages, what they ask for, and /ws."""
 
 import asyncio
-import contextlib
 import json
+import logging
 import re
 import time
 from dataclasses import asdict
@@ -19,9 +19,12 @@ STATIC = Path(__file__).parent / "static"
 # At most one view in this time, and how soon a change is seen after a longer quiet.
 VIEW_SECONDS = 0.2
 LOOK_SECONDS = 0.02
-# A page that takes no data for this long is cut.
+# How often a page is pinged. One that does not answer within half of this is cut, so about 3 s after it
+# stopped reading.
+PING_SECONDS = 2.0
+# How long one send may be blocked, once so much is stuck that it blocks at all.
 SEND_SECONDS = 2.0
-# For the goodbye to the pages when the tool ends, which has 2 s in all.
+# For the goodbye to a page. When the tool ends, it has 2 s in all.
 CLOSE_SECONDS = 0.5
 RANGE_MS_MAX = 3_600_000
 _MILLISECONDS = re.compile(r"[0-9]{1,7}")
@@ -29,6 +32,7 @@ _MILLISECONDS = re.compile(r"[0-9]{1,7}")
 _EQUIPMENT = web.AppKey("equipment", Equipment)
 _SESSION = web.AppKey("session", Session)
 _PAGES = web.AppKey("pages", dict)  # each open WebSocket and its transport
+_log = logging.getLogger(__name__)
 
 
 def make_app(equipment: Equipment, session: Session, port: int) -> web.Application:
@@ -135,27 +139,52 @@ def _found(clip: dict | None) -> web.Response:
 
 
 async def _ws(request: web.Request) -> web.WebSocketResponse:
-    ws = web.WebSocketResponse(compress=False, max_msg_size=4096)
+    ws = web.WebSocketResponse(compress=False, max_msg_size=4096, heartbeat=PING_SECONDS)
     await ws.prepare(request)
     transport = request.transport
     if transport is None:  # gone already
         return ws
     request.app[_PAGES][ws] = transport
-    sending = asyncio.create_task(_send_views(ws, transport, request.app[_SESSION]))
     try:
-        # The page has nothing to say, but only reading answers its pings and its goodbye.
-        async for _ in ws:
-            pass
+        await _serve_page(ws, transport, request.app[_SESSION])
     finally:
         del request.app[_PAGES][ws]
-        sending.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await sending
     return ws
 
 
+async def _serve_page(ws: web.WebSocketResponse, transport: asyncio.Transport, session: Session) -> None:
+    """Reads and sends until either ends, then closes: a page must not stay open without being sent to."""
+    reading = asyncio.create_task(_read_page(ws))
+    sending = asyncio.create_task(_send_views(ws, transport, session))
+    code = WSCloseCode.OK
+    try:
+        await asyncio.wait([reading, sending], return_when=asyncio.FIRST_COMPLETED)
+        if sending.done() and sending.exception() is not None:
+            _log.error("sending to a page failed", exc_info=sending.exception())
+            code = WSCloseCode.INTERNAL_ERROR
+        elif sending.done():
+            # It saw the socket closed: let the reading finish the goodbye.
+            await asyncio.wait([reading], timeout=CLOSE_SECONDS)
+    finally:
+        reading.cancel()
+        sending.cancel()
+        await asyncio.gather(reading, sending, return_exceptions=True)
+    await _close_page(ws, transport, code)
+    if ws.close_code == WSCloseCode.ABNORMAL_CLOSURE:
+        transport.abort()  # the ping was not answered, and what is stuck would keep the connection
+
+
+async def _read_page(ws: web.WebSocketResponse) -> None:
+    # The page has nothing to say, but only reading takes its answers to the pings and its goodbye.
+    async for _ in ws:
+        pass
+
+
 async def _send_views(ws: web.WebSocketResponse, transport: asyncio.Transport, session: Session) -> None:
-    """Sends the view at once, then what is newest whenever it has changed. Nothing is queued."""
+    """Sends the view at once, then what is newest whenever it has changed.
+
+    A page that stops reading gets views queued in the buffers until the unanswered ping cuts it.
+    """
     sent = None
     while not ws.closed:
         # Without the age, which changes all the time. The session replaces these and never changes them.
@@ -190,12 +219,14 @@ def _boot(hello: dict | None) -> str | None:
 
 
 async def _close_pages(app: web.Application) -> None:
-    await asyncio.gather(*(_close_page(ws, transport) for ws, transport in list(app[_PAGES].items())))
+    pages = list(app[_PAGES].items())
+    await asyncio.gather(*(_close_page(ws, transport, WSCloseCode.GOING_AWAY) for ws, transport in pages))
 
 
-async def _close_page(ws: web.WebSocketResponse, transport: asyncio.Transport) -> None:
+async def _close_page(ws: web.WebSocketResponse, transport: asyncio.Transport, code: WSCloseCode) -> None:
+    """Says goodbye, if that has not happened yet."""
     try:
         async with asyncio.timeout(CLOSE_SECONDS):
-            await ws.close(code=WSCloseCode.GOING_AWAY)
+            await ws.close(code=code)
     except (TimeoutError, ConnectionError):
         transport.abort()

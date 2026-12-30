@@ -432,7 +432,9 @@ git commit -m "Serve the session to a browser on this computer"
 - `softplc-watch` を動かし続ける処理が例外で終わったら、古い値を出し続けないように、記録を残して終了コード1で終わる。`SIGTERM` でも `Ctrl+C` と同じく終わる。
 - 信号名ファイルは `GET /api/machine` のたびに読み直す。作り直したあと、ツールを起動し直さなくてよい。
 - 変える口はまだないので、`test_every_changing_route_checks_origin` は試験の中で POST の口を足して確かめる。
-- `test_listens_on_loopback_only` は `/proc` を読むので、Linux でしか通らない。
+- 読まなくなった画面は、送信の時間切れ(2秒)だけでは切れない。送信が詰まるのは、約2.9MBたまってからである。2秒ごとの ping を足し、応答がなければ約3秒で切る。送信の時間切れも残す。
+- `SIGHUP`(端末の窓を閉じた)でも `Ctrl+C` と同じく終わる。
+- `--port` は 1024〜65535 にする。80 などでは、ブラウザが `Host` と `Origin` のポートを省くので、すべて403になる。
 
 ---
 
