@@ -703,7 +703,7 @@ git commit -m "Keep the record of a stop after the PLC restarts"
 Run: `.venv/bin/ruff check webtool && .venv/bin/pytest webtool && SOFTPLC_BUILD_DIR="$PWD/build" .venv/bin/pytest webtool -m plc && ctest --test-dir build --output-on-failure && git diff origin/main --stat -- src include docker patches examples`
 Expected: すべて成功し、最後の `git diff` は何も出ない
 
-- [ ] **Step 6: コミットし、下書きPRを出す** — 番号をこの行に書く（PR #N）。Expected: CIがすべて成功。`webtool` のログに、速さの測定値が出ている
+- [ ] **Step 6: コミットし、下書きPRを出す** — 番号をこの行に書く（PR #11）。Expected: CIがすべて成功。`webtool` のログに、速さの測定値が出ている
 
 ```bash
 git add webtool docs README.md tests .github
