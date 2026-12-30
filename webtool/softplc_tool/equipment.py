@@ -87,6 +87,6 @@ def _equipment(folder: Path, path: Path, table: dict) -> Equipment:
 def _inside(folder: Path, path: Path, key: str, value: str) -> Path:
     """The tool writes these files, so not even a symlink may lead out of the folder."""
     target = (folder / value).resolve()
-    if not target.is_relative_to(folder):
-        raise EquipmentError(f"{path}: {key} が設備フォルダの外を指しています。フォルダの中のファイルにしてください。")
+    if target == folder or not target.is_relative_to(folder):
+        raise EquipmentError(f"{path}: {key} が設備フォルダの中のファイルを指していません。中のファイルにしてください。")
     return target

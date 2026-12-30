@@ -24,9 +24,10 @@ def edit(folder, old, new):
 
 
 def refusal(folder):
+    """The message without the folder, which pytest names after the test, key and all."""
     with pytest.raises(EquipmentError) as caught:
         load_equipment(folder)
-    return str(caught.value)
+    return str(caught.value).replace(str(folder), "")
 
 
 def test_load():
@@ -55,7 +56,9 @@ def test_signals_may_be_left_out(folder):
 
 
 def test_missing_file(tmp_path):
-    assert str(tmp_path / "plc-tool.toml") in refusal(tmp_path)
+    with pytest.raises(EquipmentError) as caught:
+        load_equipment(tmp_path)
+    assert str(tmp_path / "plc-tool.toml") in str(caught.value)
 
 
 def test_unknown_key(folder):
@@ -94,6 +97,13 @@ def test_settings_outside_the_folder(folder, key):
 
     (folder / "link.conf").symlink_to(folder.parent / "x.conf")
     edit(folder, f'{key} = "../x.conf"', f'{key} = "link.conf"')
+    assert key in refusal(folder)
+
+
+@pytest.mark.parametrize("key", ["settings", "devices"])
+def test_settings_is_the_folder_itself(folder, key):
+    original = {"settings": "softplc.conf", "devices": "scanner-devices.conf"}[key]
+    edit(folder, f'{key} = "{original}"', f'{key} = "."')
     assert key in refusal(folder)
 
 
