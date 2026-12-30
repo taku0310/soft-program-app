@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What the tool knows about the PLC: its state now, its stops, and the record around them."""
+
+import logging
+import time
+from dataclasses import dataclass
+
+from .timeline import BadLine, Timeline, whole
+from .watcher import Connection
+
+MAX_STOPS = 200
+# What is kept of a stop once its PLC is gone.
+KEPT_BEFORE_US = 10_000_000
+KEPT_AFTER_US = 5_000_000
+
+# Not the settings and devices: a clip may be written to a file.
+_CLIP_HELLO = ("boot", "cycle_us", "input_bytes", "output_bytes", "steps", "conds", "causes")
+_STATUS_TYPES = ("waiting", "stalled", "error")  # these are for the Watcher
+_log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _Run:
+    """One start of the PLC."""
+
+    hello: dict  # the part that goes into a clip
+    timeline: Timeline
+
+    @property
+    def boot(self) -> str:
+        return self.hello["boot"]
+
+    def clip(self, key: str | None, stop: dict | None, from_us: int, to_us: int) -> dict:
+        return {"v": 1, "key": key, "hello": self.hello, "stop": stop,
+                "segments": self.timeline.window(from_us, to_us)}
+
+
+@dataclass
+class _Stop:
+    item: dict  # for stops(), but for "current"
+    line: dict
+    kept: dict | None = None  # the clip, once its PLC is gone
+
+
+class Session:
+    def __init__(self) -> None:
+        self.revision = 0
+        self.hello: dict | None = None
+        self.state: dict | None = None
+        self.state_received: float | None = None
+        self.connection = Connection("connecting", "PLCにつないでいます")
+        self._run: _Run | None = None
+        self._stops: dict[str, _Stop] = {}  # oldest first
+        self._logged: set[str] = set()
+
+    def set_connection(self, c: Connection) -> None:
+        self.connection = c
+
+    def feed(self, line: dict) -> None:
+        """Takes one line of softplc-watch. One that cannot be used is skipped, and logged once per problem."""
+        try:
+            self._take(line)
+        except BadLine as error:
+            problem = str(error)
+            if problem not in self._logged:
+                self._logged.add(problem)
+                _log.warning("skipping what cannot be used from softplc-watch: %s (type %.50r)",
+                             problem, line.get("type"))
+
+    def stops(self) -> list[dict]:
+        """Newest first. "current": of the PLC that is connected now, stopped or not."""
+        boot = self._run.boot if self._run else None
+        return [{**stop.item, "current": stop.item["boot"] == boot} for stop in reversed(self._stops.values())]
+
+    def clip(self, key: str, before_us: int, after_us: int) -> dict | None:
+        """The record around a stop. That of an earlier PLC has a fixed range."""
+        stop = self._stops.get(key)
+        if stop is None:
+            return None
+        if stop.kept is not None:
+            return stop.kept
+        return self._clip_now(key, stop, before_us, after_us)
+
+    def recent(self, before_us: int) -> dict | None:
+        """The record up to the newest scan, or None before there is a PLC."""
+        if self._run is None:
+            return None
+        newest = self._run.timeline.newest_us() or 0
+        return self._run.clip(None, None, newest - before_us, newest)
+
+    def _clip_now(self, key: str, stop: _Stop, before_us: int, after_us: int) -> dict:
+        at = stop.line["mono_us"]
+        return self._run.clip(key, stop.line, at - before_us, at + after_us)
+
+    def _take(self, line: dict) -> None:
+        if line.get("v") != 1:
+            raise BadLine("unknown version")
+        kind = line.get("type")
+        if kind in _STATUS_TYPES:
+            return
+        if kind == "hello":
+            self._take_hello(line)
+        elif kind not in ("events", "state", "stop"):
+            raise BadLine("unknown type")
+        elif self._run is None:
+            raise BadLine("no usable hello before it")
+        elif kind == "events":
+            self._run.timeline.add_events(line.get("items"), line.get("lost"))
+        elif kind == "state":
+            _check_diag(line)
+            self._run.timeline.add_state(line)
+            self.state, self.state_received = line, time.monotonic()
+        else:
+            self._take_stop(self._run, line)
+
+    def _take_hello(self, line: dict) -> None:
+        try:
+            run = _new_run(line)
+        except BadLine:
+            # What follows is of a PLC that cannot be told from the one before.
+            self._change_run(None)
+            self.hello = None
+            raise
+        if self._run is None or run.boot != self._run.boot:
+            self._change_run(run)
+        self.hello = line
+
+    def _change_run(self, run: _Run | None) -> None:
+        boots = {each.boot for each in (self._run, run) if each}
+        for key, stop in self._stops.items():
+            if stop.kept is None:
+                stop.kept = self._clip_now(key, stop, KEPT_BEFORE_US, KEPT_AFTER_US)
+        if any(stop.item["boot"] in boots for stop in self._stops.values()):
+            self.revision += 1  # "current" changes
+        self._run = run
+        self.state = self.state_received = None
+
+    def _take_stop(self, run: _Run, line: dict) -> None:
+        diag = _check_diag(line)
+        key = f"{run.boot}-{whole(line.get('serial'), 'serial')}"
+        wall_us = whole(line.get("wall_us"), "wall_us")
+        if key in self._stops:
+            return
+        run.timeline.add_state(line)
+        self._stops[key] = _Stop({
+            "key": key, "wall_us": wall_us, "step": _name(run.hello["steps"], diag["step"], "name"),
+            "causes": [_name(run.hello["causes"], cause, "text") for cause in diag["causes"]], "boot": run.boot,
+        }, line)
+        if len(self._stops) > MAX_STOPS:
+            del self._stops[next(iter(self._stops))]
+        self.revision += 1
+
+
+def _new_run(hello: dict) -> _Run:
+    boot = hello.get("boot")
+    if not isinstance(boot, str) or not boot:
+        raise BadLine("bad boot")
+    if whole(hello.get("cycle_us"), "cycle_us") == 0:
+        raise BadLine("bad cycle_us")
+    for name in ("steps", "conds", "causes"):
+        if not isinstance(hello.get(name), list):
+            raise BadLine(f"bad {name}")
+    return _Run({name: hello.get(name) for name in _CLIP_HELLO}, Timeline(hello))
+
+
+def _check_diag(line: dict) -> dict:
+    """The diag of a state or stop line, with what is read from it here in the right shape."""
+    diag = line.get("diag")
+    if not isinstance(diag, dict) or not isinstance(diag.get("conds"), list) \
+            or not isinstance(diag.get("causes"), list):
+        raise BadLine("bad diag")
+    whole(diag.get("step"), "step")
+    for cause in diag["causes"]:
+        whole(cause, "cause")
+    return diag
+
+
+def _name(defs: list, number: int, field: str) -> str:
+    """The name the program gave to a number, or the number where it gave none."""
+    for each in defs:
+        if isinstance(each, dict) and each.get("id") == number and isinstance(each.get(field), str) and each[field]:
+            return each[field]
+    return f"番号{number}"
