@@ -3,9 +3,10 @@
 
 Every call reads scenario.json in that folder again:
   container  state that `ps` reports, or null for no container
-  watch      "lines" (streams lines.jsonl), "missing", "hang" or "real" (not yet)
+  watch      "lines" (streams lines.jsonl), "missing", "hang", "escape" or "real" (not yet)
   daemon     "up" or "down"
-  ps         "hang" to make `ps` never answer
+  ps         "hang" to make `ps` never answer, "escape" the same with a descendant that left the
+             process group and keeps the output open, "orphan" to exit while a child keeps it open
 
 lines.jsonl is written out line by line, except for these:
   #sleep S    wait S seconds
@@ -45,8 +46,20 @@ def hang() -> None:
         time.sleep(60)
 
 
+def leave_child(**options) -> None:
+    """A descendant that inherits the output pipes."""
+    child = subprocess.Popen(["sleep", "60"], **options)
+    record(child=child.pid)
+
+
 def ps(scenario: dict, service: str) -> None:
-    if scenario.get("ps") == "hang":
+    mode = scenario.get("ps")
+    if mode == "orphan":
+        leave_child()
+        return
+    if mode == "escape":
+        leave_child(start_new_session=True)
+    if mode in ("hang", "escape"):
         hang()
     if scenario["container"] is not None:
         print(json.dumps({"Service": service, "State": scenario["container"]}))
@@ -91,8 +104,10 @@ def watch(scenario: dict, service: str) -> None:
         fail(127, NO_WATCH)
     if scenario["watch"] == "hang":
         # A child of its own, as the real CLI runs compose as a plugin process.
-        child = subprocess.Popen(["sleep", "60"])
-        record(child=child.pid)
+        leave_child()
+        hang()
+    if scenario["watch"] == "escape":
+        leave_child(start_new_session=True)
         hang()
     if scenario["watch"] != "lines":
         fail(2, f"fake docker: watch {scenario['watch']!r} is not implemented")

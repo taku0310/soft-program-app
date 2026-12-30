@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
 import os
+from pathlib import Path
 
 import pytest
 
@@ -13,10 +14,14 @@ pytestmark = pytest.mark.asyncio
 def alive(pid: int) -> bool:
     """A zombie counts as ended: its parent may not have reaped it yet."""
     try:
-        with open(f"/proc/{pid}/stat") as file:
-            return file.read().rsplit(") ", 1)[1][0] != "Z"
-    except FileNotFoundError:
+        os.kill(pid, 0)
+    except ProcessLookupError:
         return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return not Path("/proc").is_dir()  # macOS has no /proc, and init reaps at once
+    return stat.rsplit(") ", 1)[1][0] != "Z"
 
 
 @pytest.mark.parametrize("state", ["running", "exited", "restarting", None])
@@ -44,8 +49,9 @@ async def test_container_state_failure_is_dockers_text(fake_docker, tmp_path):
 async def test_ps_that_times_out_is_killed(fake_docker, tmp_path, monkeypatch):
     fake_docker.set(ps="hang")
     monkeypatch.setattr(docker, "PS_SECONDS", 1.0)
-    with pytest.raises(DockerError):
+    with pytest.raises(DockerError) as error:
         await Compose(tmp_path, "plc").container_state()
+    assert str(error.value) == "docker compose ps が 1 秒以内に応答しません"
     [call] = fake_docker.calls("ps")
     # Reaped, not only killed.
     with pytest.raises(ProcessLookupError):
@@ -64,3 +70,14 @@ async def test_close_kills_what_ignores_stdin(fake_docker, tmp_path):
         while alive(child):
             await asyncio.sleep(0.02)
     assert process.returncode == -9
+
+
+async def test_ps_timeout_kills_a_child_that_outlived_docker(fake_docker, tmp_path, monkeypatch):
+    fake_docker.set(ps="orphan")
+    monkeypatch.setattr(docker, "PS_SECONDS", 1.0)
+    with pytest.raises(DockerError):
+        await Compose(tmp_path, "plc").container_state()
+    [child] = [record["child"] for record in fake_docker.records() if "child" in record]
+    async with asyncio.timeout(5):
+        while alive(child):
+            await asyncio.sleep(0.02)

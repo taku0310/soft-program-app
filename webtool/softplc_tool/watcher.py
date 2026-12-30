@@ -2,7 +2,6 @@
 """Keeps softplc-watch running, and says why when it is not."""
 
 import asyncio
-import contextlib
 import json
 import logging
 from collections.abc import Callable
@@ -63,6 +62,36 @@ def explain_exit(code: int, stderr: str, error_reason: str | None, container: st
     return Connection("connecting", "PLCにつなぎ直しています", detail=detail)
 
 
+class _Deadlines:
+    """When to give up on a silent softplc-watch, and when "waiting" has lasted."""
+
+    def __init__(self) -> None:
+        self._clock = asyncio.get_running_loop().time
+        self._silence: float | None = FIRST_LINE_SECONDS
+        self.silent_at: float | None = None
+        self.no_trace_at: float | None = None
+        self.restart()
+
+    def restart(self) -> None:
+        """Something was written: the silence starts again."""
+        self.silent_at = None if self._silence is None else self._clock() + self._silence
+
+    def heard(self, kind: object) -> None:
+        self._silence = None if kind in _QUIET_TYPES else SILENCE_SECONDS
+        self.restart()
+        if kind in _LIVE_TYPES or kind == "stalled":
+            self.no_trace_at = None
+        elif kind == "waiting" and self.no_trace_at is None:
+            # A PLC that is just starting says so too, so not at once.
+            self.no_trace_at = self._clock() + NO_TRACE_SECONDS
+
+    def next(self) -> float | None:
+        return min((at for at in (self.silent_at, self.no_trace_at) if at is not None), default=None)
+
+    def no_trace_is_next(self) -> bool:
+        return self.no_trace_at is not None and self.no_trace_at == self.next()
+
+
 class Watcher:
     def __init__(self, compose: Compose, on_line: Callable[[dict], None],
                  on_connection: Callable[[Connection], None]) -> None:
@@ -70,84 +99,80 @@ class Watcher:
         self._on_line = on_line
         self._on_connection = on_connection
         self._connection: Connection | None = None
-        self._no_trace: asyncio.TimerHandle | None = None
         self._warned = False
 
     async def run(self) -> None:
-        """Runs until cancelled."""
+        """Runs until cancelled, or until a callback raises."""
         while True:
             self._tell(await self._attempt())
             await asyncio.sleep(RETRY_SECONDS)
 
     async def _attempt(self) -> Connection:
         """One `exec` from start to end, and why it ended."""
-        stderr = ""
+        # Only the calls to Docker are guarded: an error of a callback must not pass for one of Docker's.
         try:
-            code, stderr, error_reason = await self._exec()
+            process = await self._compose.open_watch()
+        except OSError as error:
+            return _cannot_start(error)
+        code, stderr, error_reason = await self._follow(process)
+        try:
             container = await self._compose.container_state()
         except DockerError as error:
             return Connection("docker_error", "Dockerを使えません", detail=stderr.strip() or str(error))
         except OSError as error:
-            # A missing working folder raises the same type, with the folder as the file name.
-            if isinstance(error, FileNotFoundError) and error.filename == "docker":
-                return Connection("docker_error", "docker コマンドが見つかりません")
-            return Connection("docker_error", "Dockerを使えません", detail=str(error))
+            return _cannot_start(error)
         connection = explain_exit(code, stderr, error_reason, container)
         if connection.command is None:
             return connection
         return replace(connection, command=connection.command.replace("<service>", self._compose.service))
 
-    async def _exec(self) -> tuple[int, str, str | None]:
-        process = await self._compose.open_watch()
+    async def _follow(self, process: asyncio.subprocess.Process) -> tuple[int, str, str | None]:
         tail = bytearray()
         # Read all along: a full pipe would block softplc-watch.
         draining = asyncio.create_task(_keep_tail(process.stderr, tail))
         try:
             error_reason = await self._read(process.stdout)
         finally:
-            self._forget_no_trace()
-            await close_process(process)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(draining, 1.0)
+            try:
+                await close_process(process)
+            finally:
+                # Its pipe has ended by now, unless something is badly wrong.
+                await asyncio.wait([draining], timeout=1.0)
+                draining.cancel()
         return process.returncode, tail.decode(errors="replace"), error_reason
 
     async def _read(self, stdout: asyncio.StreamReader) -> str | None:
         """Passes lines on until the output ends or goes silent. Returns the reason of an error line."""
-        silence: float | None = FIRST_LINE_SECONDS
+        deadlines = _Deadlines()
         error_reason = None
         while True:
             try:
-                raw = await asyncio.wait_for(stdout.readline(), silence)
+                async with asyncio.timeout_at(deadlines.next()):
+                    raw = await stdout.readline()
                 if not raw:
                     return error_reason
                 line = json.loads(raw)
                 if not isinstance(line, dict):
                     raise ValueError("not an object")
             except TimeoutError:
+                if not deadlines.no_trace_is_next():
+                    return error_reason
+                deadlines.no_trace_at = None
+                self._tell(_NO_TRACE)
+                continue
+            except OSError:  # the pipe broke
                 return error_reason
             except (ValueError, RecursionError) as error:  # also a line over the limit
                 self._warn(error)
+                deadlines.restart()
                 continue
             kind = line.get("type")
-            silence = None if kind in _QUIET_TYPES else SILENCE_SECONDS
+            deadlines.heard(kind)
             if kind == "error":
                 error_reason = line.get("reason")
-            self._note(kind)
+            if kind in _LIVE_TYPES or kind == "stalled":
+                self._tell(_STALLED if kind == "stalled" else _LIVE)
             self._on_line(line)
-
-    def _note(self, kind: object) -> None:
-        """What a line of this type says about the connection."""
-        if kind in _LIVE_TYPES or kind == "stalled":
-            self._forget_no_trace()
-            self._tell(_STALLED if kind == "stalled" else _LIVE)
-        elif kind == "waiting" and self._no_trace is None:
-            # A PLC that is just starting says so too, so not at once.
-            self._no_trace = asyncio.get_running_loop().call_later(NO_TRACE_SECONDS, self._tell, _NO_TRACE)
-
-    def _forget_no_trace(self) -> None:
-        if self._no_trace is not None:
-            self._no_trace.cancel()
-            self._no_trace = None
 
     def _tell(self, connection: Connection) -> None:
         if connection != self._connection:
@@ -158,6 +183,13 @@ class Watcher:
         if not self._warned:
             self._warned = True
             _log.warning("skipping a line from softplc-watch that is not a JSON object: %s", error)
+
+
+def _cannot_start(error: OSError) -> Connection:
+    # A missing working folder raises the same type, with the folder as the file name.
+    if isinstance(error, FileNotFoundError) and error.filename == "docker":
+        return Connection("docker_error", "docker コマンドが見つかりません")
+    return Connection("docker_error", "Dockerを使えません", detail=str(error))
 
 
 async def _keep_tail(stream: asyncio.StreamReader, tail: bytearray) -> None:

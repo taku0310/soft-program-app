@@ -3,11 +3,13 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+import signal
 
 import pytest
 
-from softplc_tool import watcher
-from softplc_tool.docker import Compose
+from softplc_tool import docker, watcher
+from softplc_tool.docker import Compose, DockerError
 from softplc_tool.watcher import Connection, Watcher, explain_exit
 
 pytestmark = pytest.mark.asyncio
@@ -307,3 +309,71 @@ async def test_cancel_during_exec_start_leaves_nothing(fake_docker, tmp_path, mo
     # A start that was abandoned half way would have no process here.
     assert len(processes) == len(starts) == 1
     assert processes[0].returncode is not None
+
+
+@pytest.fixture
+def escaped(fake_docker):
+    """Ends the descendants that left the process group, which the tool cannot reach."""
+    yield fake_docker
+    for record in fake_docker.records():
+        if "child" in record:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(record["child"], signal.SIGKILL)
+
+
+def children(fake_docker) -> list[int]:
+    return [record["child"] for record in fake_docker.records() if "child" in record]
+
+
+@pytest.mark.parametrize("call", ["watch", "ps"])
+async def test_cancel_ends_run_while_a_descendant_holds_the_output(escaped, tmp_path, monkeypatch, spawned, call):
+    monkeypatch.setattr(docker, "CLOSE_SECONDS", 0.2)
+    escaped.set(**({"watch": "escape"} if call == "watch" else {"container": None, "ps": "escape"}))
+    async with running(tmp_path) as run:
+        await run.until(lambda: children(escaped))
+        run.task.cancel()
+        done, _ = await asyncio.wait([run.task], timeout=3)
+        assert done and run.task.cancelled()
+    assert len(escaped.calls("exec")) == 1
+    assert all(process.returncode is not None for process in spawned)
+    assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+async def test_held_output_does_not_look_like_a_docker_failure(escaped, tmp_path, monkeypatch):
+    monkeypatch.setattr(docker, "CLOSE_SECONDS", 0.2)
+    monkeypatch.setattr(watcher, "FIRST_LINE_SECONDS", 0.5)
+    escaped.set(watch="escape")
+    async with running(tmp_path) as run:
+        await run.until(lambda: len(escaped.calls("exec")) >= 2)
+    assert [c.kind for c in run.connections] == ["connecting"]
+
+
+async def test_cancel_during_the_close_reaps_first(fake_docker, tmp_path, monkeypatch, spawned):
+    monkeypatch.setattr(watcher, "FIRST_LINE_SECONDS", 0.5)
+    fake_docker.set(watch="hang")
+    async with running(tmp_path) as run:
+        await run.until(lambda: spawned and spawned[0].stdin.is_closing())
+        run.task.cancel()
+        await asyncio.wait([run.task], timeout=3)
+        assert run.task.cancelled()
+        assert spawned[0].returncode == -9
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+@pytest.mark.parametrize("error", [OSError, TimeoutError, DockerError])
+@pytest.mark.parametrize(("callback", "line"), [("line", STATE), ("connection", STATE), ("connection", WAITING)])
+async def test_error_in_a_callback_ends_run(fake_docker, tmp_path, monkeypatch, spawned, error, callback, line):
+    monkeypatch.setattr(watcher, "NO_TRACE_SECONDS", 0.2)
+    fake_docker.lines(line)
+
+    def fail(_):
+        raise error("from the callback")
+
+    def ignore(_):
+        pass
+
+    callbacks = (fail, ignore) if callback == "line" else (ignore, fail)
+    async with asyncio.timeout(5):
+        with pytest.raises(error, match="from the callback"):
+            await Watcher(Compose(tmp_path, "plc"), *callbacks).run()
+    assert [process.returncode for process in spawned] == [0]

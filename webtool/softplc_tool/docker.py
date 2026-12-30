@@ -4,6 +4,7 @@
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import signal
 from pathlib import Path
@@ -14,6 +15,7 @@ CLOSE_SECONDS = 2.0
 LINE_LIMIT = 4 * 1024 * 1024
 
 _PIPE = asyncio.subprocess.PIPE
+_log = logging.getLogger(__name__)
 
 
 class DockerError(Exception):
@@ -30,14 +32,16 @@ class Compose:
         process = await self._start(
             ("ps", "-a", "--format", "json", self.service), stdin=asyncio.subprocess.DEVNULL
         )
+        finished = False
         try:
             output, errors = await asyncio.wait_for(process.communicate(), PS_SECONDS)
+            finished = True
         except TimeoutError as error:
-            raise DockerError(f"docker compose ps did not answer within {PS_SECONDS:g} s") from error
+            raise DockerError(f"docker compose ps が {PS_SECONDS:g} 秒以内に応答しません") from error
         finally:
-            if process.returncode is None:
-                _kill(process)
-                await asyncio.wait_for(process.communicate(), CLOSE_SECONDS)
+            # Even if `docker` itself has exited: a child of its group may hold the pipes.
+            if not finished:
+                await _kill(process)
         if process.returncode != 0:
             raise DockerError(errors.decode(errors="replace").strip())
         return _state(output.decode(errors="replace"))
@@ -70,6 +74,8 @@ async def close_process(process: asyncio.subprocess.Process) -> None:
 
     Standard output is read to its end here. Standard error, if piped, is left to
     the caller, who must keep reading it for the process to be seen to end.
+    A cancel is passed on only once the process is reaped. No TimeoutError is
+    raised: it would take the place of that cancel.
     """
     ended = False
     try:
@@ -81,9 +87,7 @@ async def close_process(process: asyncio.subprocess.Process) -> None:
         pass
     finally:
         if not ended:
-            _kill(process)
-    if not ended:
-        await asyncio.wait_for(_finish(process), CLOSE_SECONDS)
+            await _kill(process)
 
 
 async def _finish(process: asyncio.subprocess.Process) -> None:
@@ -93,9 +97,33 @@ async def _finish(process: asyncio.subprocess.Process) -> None:
     await process.wait()
 
 
-def _kill(process: asyncio.subprocess.Process) -> None:
+async def _kill(process: asyncio.subprocess.Process) -> None:
+    """Kills the whole group and reaps the process, even if cancelled meanwhile."""
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGKILL)
+    reaping = asyncio.ensure_future(_reap(process))
+    cancelled = False
+    while not reaping.done():
+        try:
+            await asyncio.wait([reaping])  # which leaves the task running when cancelled
+        except asyncio.CancelledError:
+            cancelled = True
+    reaping.result()
+    if cancelled:
+        raise asyncio.CancelledError
+
+
+async def _reap(process: asyncio.subprocess.Process) -> None:
+    # Not wait(): it also waits for the pipes to end, and a descendant that left
+    # the group can hold them open for good.
+    try:
+        async with asyncio.timeout(CLOSE_SECONDS):
+            while process.returncode is None:
+                await asyncio.sleep(0.01)
+    except TimeoutError:
+        _log.warning("process %d did not end after SIGKILL", process.pid)
+    # Closes our ends of such pipes, so that their readers finish. asyncio has no public way.
+    process._transport.close()
 
 
 def _state(output: str) -> str | None:
@@ -111,4 +139,4 @@ def _state(output: str) -> str | None:
             found = found[0]
         return str(found["State"])
     except (ValueError, KeyError, TypeError) as error:
-        raise DockerError(f"docker compose ps wrote something unexpected: {text[:200]}") from error
+        raise DockerError(f"docker compose ps の出力を読み取れません: {text[:200]}") from error
