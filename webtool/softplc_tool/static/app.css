@@ -118,7 +118,8 @@ body[data-stale] td[data-cell=value]:not([data-recorded]), body[data-stale] tr t
 /* The history */
 #history { table-layout: fixed; }
 /* Room for a time with the year. */
-#history .time-col { width: 180px; }
+/* The longest time has 23 characters, "2026/12/30 13:42:07.310"; the rest is padding and border. */
+#history .time-col { width: calc(23ch + 20px); }
 #history .step-col { width: 18%; }
 #history .saved-col { width: 70px; }
 #history .delete-col { width: 84px; }

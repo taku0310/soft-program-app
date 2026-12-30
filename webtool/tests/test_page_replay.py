@@ -916,11 +916,14 @@ def test_history_shows_the_day(tool, page):
     expect(page.locator("#moment-time")).to_have_text("12/30 13:42:07.310")
 
 
-def test_history_shows_another_year(tool, page):
+@pytest.mark.parametrize("font", ["", "DejaVu Sans, Verdana", "monospace"])
+def test_history_shows_another_year(tool, page, font):
     tool.plc.begin()
     tool.plc.stop(41)
     page.clock.set_fixed_time("2027-01-04T12:00:00+09:00")
     show(tool, page)
+    # Fonts differ in width from one computer to the next: a time fits in all of them.
+    page.evaluate("font => { document.body.style.fontFamily = font; }", font)
     expect(page.locator("#history tbody tr td").first).to_have_text("2026/12/30 13:42:07.310")
     lines = page.locator("#history tbody tr td").first.evaluate("""cell => {
       const text = document.createRange();
