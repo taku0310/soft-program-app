@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = "試験設備"
+compose_dir = "../.."              # docker compose を呼ぶフォルダ
+service = "softplc"
+settings = "softplc.conf"
+devices = "scanner-devices.conf"
+signals = "signals.json"           # 省略できる。省略すると番地だけで出す

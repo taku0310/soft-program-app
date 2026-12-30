@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "softplc-tool"
+version = "0.1.0"
+description = "Browser tool that shows why the soft PLC stopped"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = ["aiohttp>=3.9,<4"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio", "playwright==1.66.1", "ruff==0.17.8"]
+
+[tool.setuptools.packages.find]
+include = ["softplc_tool*"]
+
+# The pages are served from the installed package, so they ship with it.
+[tool.setuptools.package-data]
+softplc_tool = ["static/**/*"]
+
+# Rules and limits of the virtual-commissioning repository's ruff.toml.
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "S110", "S608", "BLE001", "C901", "PLR0915", "PLR2004"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-statements = 50
+
+[tool.ruff.lint.per-file-ignores]
+# Expected values in tests are written as literals.
+"tests/**" = ["PLR2004"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers -m 'not plc and not docker'"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "plc: needs a built softplc in the folder SOFTPLC_BUILD_DIR names (fails without it)",
+    "docker: needs Docker",
+]

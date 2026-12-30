@@ -1,0 +1,11 @@
+{
+  "note": "test data",
+  "version": 1,
+  "input_bytes": 3,
+  "output_bytes": 2,
+  "health": [{"byte": 0, "device": "io-1"}],
+  "signals": [
+    {"area": "I", "byte": 1, "bit": 0, "name": "IN_A", "desc": "入力A"},
+    {"area": "Q", "byte": 1, "bit": 7, "name": "OUT_B", "desc": "出力B"}
+  ]
+}

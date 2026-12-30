@@ -143,7 +143,7 @@ signals = "signals.json"           # 省略できる。省略すると番地だ�
 - `service` は `[A-Za-z0-9][A-Za-z0-9_.-]*` だけを通す（`-` で始まる名前がオプションとして読まれないようにする）。
 - `signals.json` は 1-B の形（`version` 1、`input_bytes`、`output_bytes`、`signals[]` の `area`、`byte`、`bit`、`name`、`desc`）。知らないキーは無視する。壊れていてもツールは起動し、番地だけで出して理由を示す。
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 | 試験 | 確かめること |
 |---|---|
@@ -156,26 +156,26 @@ signals = "signals.json"           # 省略できる。省略すると番地だ�
 | `test_signals_mismatch` | `hello` の `input_bytes` が4なら、文に `3` と `4` が入る |
 | `test_broken_signals` | JSONでないファイルで `EquipmentError` |
 
-- [ ] **Step 2: 失敗を確かめる**
+- [x] **Step 2: 失敗を確かめる**
 
 Run: `python3 -m venv .venv && .venv/bin/pip install -e 'webtool[dev]' && .venv/bin/pytest webtool`
 Expected: `softplc_tool.equipment` がなく FAIL
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 `tomllib` を使う。`[dev]` は `pytest`、`pytest-asyncio`、`playwright==1.66.1`、`ruff==0.17.8`（どちらもVCリポジトリと同じ版）。`ruff` の規則と上限は VCリポジトリの `ruff.toml` と同じにする。`pytest` の印（marker）を2つ登録する: `plc`（ビルドした `softplc` が要る。フォルダは環境変数 `SOFTPLC_BUILD_DIR`。ないときは飛ばさず失敗にする）と `docker`。既定は `-m "not plc and not docker"`。
 
-- [ ] **Step 4: CI に `webtool` のジョブを足す**
+- [x] **Step 4: CI に `webtool` のジョブを足す**
 
 `ubuntu-latest` と `macos-latest` の両方で、Python 3.12 を入れ、`pip install -e 'webtool[dev]'`、`ruff check webtool`、`playwright install chromium`（Ubuntuだけ `--with-deps`）、`pytest webtool` を動かす。
 
-- [ ] **Step 5: 片付け**
+- [x] **Step 5: 片付け**
 
 `tests/test_proc.c` の `start_process()` にある `if (o->in_fd > 0) dup2(o->in_fd, STDIN_FILENO);` を消し、戻り値を調べている前の行を残す。
 Run: `cmake -S . -B build -DSOFTPLC_WITH_OPENER=OFF -DSOFTPLC_WERROR=ON && cmake --build build -j && ctest --test-dir build -R 'softplc_watch|trace_runtime' --output-on-failure`
 Expected: PASS
 
-- [ ] **Step 6: 試験を通し、コミットする**
+- [x] **Step 6: 試験を通し、コミットする**
 
 Run: `.venv/bin/ruff check webtool && .venv/bin/pytest webtool`
 Expected: PASS
@@ -184,6 +184,10 @@ Expected: PASS
 git add webtool .github .gitignore tests/test_proc.c
 git commit -m "Read what a tool needs to know about a machine"
 ```
+
+**計画からの変更**
+
+- `webtool/tests/conftest.py` を足した。`plc` の印の「ビルドのフォルダがないときは飛ばさず失敗にする」は、印の登録だけではできないため。
 
 ---
 
