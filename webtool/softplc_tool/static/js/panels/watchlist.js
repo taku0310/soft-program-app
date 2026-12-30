@@ -2,13 +2,14 @@
 // The values of the signals someone wants to see. What is chosen stays in this browser.
 
 import { drawList, drawValue, el, setAttribute, setNote, setText } from "../dom.js";
-import { formatAddress, formatValue, parseAddress, readValue, trust } from "../model.js";
+import { NO_RECORD, formatAddress, formatValue, parseAddress, readValue, trust } from "../model.js";
 
 let parts;
 let latest;  // the store, for what is typed or clicked between two drawings
 let picking = false;
 let chosen = { hidden: [], added: [] };
 let chosenOf = null;  // the id of the equipment it was read for
+let drawnSource = null;  // whose values the rows have: null for those of now, else the recording
 
 export function mount(root, store) {
   latest = store;
@@ -24,7 +25,7 @@ export function mount(root, store) {
   const head = el("tr", {}, el("th", {}, "信号"), el("th", {}, "番地"), el("th", {}, "値"));
   root.append(caption, el("div", { className: "wtool" }, el("div", {}, search, pick), form, problem, reason),
     el("div", { className: "body", id: "watch-body" }, el("table", { id: "watch" }, el("thead", {}, head), rows)));
-  parts = { search, pick, address, problem, reason, rows };
+  parts = { caption, search, pick, address, problem, reason, rows };
 
   search.addEventListener("input", () => store.changed());
   pick.addEventListener("click", () => {
@@ -46,21 +47,58 @@ export function update(store) {
     chosenOf = store.machine.id;
     chosen = readChosen();
   }
-  setNote(parts.reason, reasonForAddresses(store));
-  const inputs = trust(store.state, store.hello);
-  drawList(parts.rows, visible(signalsOf(store)), (signal) => signal.key, makeRow,
-    (row, signal) => drawRow(row, signal, store, inputs));
+  const source = sourceOf(store);
+  if (drawnSource !== source.recording) {
+    // Should drawing fail half way, no value may be left under the heading of the other.
+    for (const row of parts.rows.rows) clearCell(row.lastElementChild);
+    drawnSource = source.recording;
+  }
+  setText(parts.caption, `登録モニタ（${source.recording ? replayLabel(source.recording) : "今の値"}）`);
+  setAttribute(parts.caption, "data-replay", source.recording !== null);
+  setNote(parts.reason, reasonForAddresses(store, source));
+  drawList(parts.rows, visible(signalsOf(store, source)), (signal) => signal.key, makeRow,
+    (row, signal) => drawRow(row, signal, source));
+}
+
+function replayLabel(recording) {
+  return recording.clip ? `リプレイ中 ${recording.moment.label}` : "リプレイ中";
+}
+
+/** Where the values come from: {recording, hello, image, unknown, stale, inputsOk}. Either all of now, or none. */
+function sourceOf(store) {
+  if (store.view !== "replay") {
+    return { recording: null, hello: store.hello, image: store.image, unknown: undefined, stale: store.stale,
+      inputsOk: !store.state || trust(store.state, store.hello).ok };
+  }
+  const { recording } = store;
+  return { recording, hello: recording.clip?.hello ?? null, image: recording.image, stale: false, inputsOk: true,
+    unknown: recording.clip ? NO_RECORD : "読込中" };
+}
+
+/** The signals someone chose to see, whatever is searched for at the moment. */
+export function chosenSignals(store) {
+  return signalsOf(store, sourceOf(store)).filter(isChosen);
+}
+
+function isChosen(signal) {
+  return signal.added || !chosen.hidden.includes(signal.address);
 }
 
 /** The named signals, or without names every byte in use, and then the addresses that were added. */
-function signalsOf({ machine }) {
+function signalsOf({ machine }, { recording, hello }) {
   if (!machine) return [];
-  const named = machine.signals.map((signal, at) => ({ ...signal, address: formatAddress(signal), at }));
-  const listed = named.length ? named : everyByte(machine.hello);
+  const names = !recording?.clip || sameSizes(hello, machine.hello) ? machine.signals : [];
+  const named = names.map((signal, at) => ({ ...signal, address: formatAddress(signal), at }));
+  const listed = named.length ? named : everyByte(recording?.clip ? hello : machine.hello);
   const added = chosen.added.map((address) => ({ ...parseAddress(address), address, name: "番地指定", desc: "", added: true }));
   // Two names can share an address, and a program can get its names while the page is open.
   return [...listed, ...added].map((signal) => ({ ...signal,
     key: `${signal.address}/${signal.name}/${signal.added ? "added" : signal.at}` }));
+}
+
+/** The names belong to the PLC that is connected now. In a record of other sizes they may mean something else. */
+function sameSizes(one, other) {
+  return Boolean(one && other) && one.input_bytes === other.input_bytes && one.output_bytes === other.output_bytes;
 }
 
 function everyByte(hello) {
@@ -72,14 +110,18 @@ function everyByte(hello) {
   return [...bytes("I", hello.input_bytes), ...bytes("Q", hello.output_bytes)];
 }
 
-function reasonForAddresses({ machine }) {
-  if (!machine || machine.signals.length) return null;
-  return machine.signals_problem ?? "信号名がないので、番地で出しています";
+function reasonForAddresses({ machine }, { recording, hello }) {
+  if (!machine) return null;
+  if (!machine.signals.length) return machine.signals_problem ?? "信号名がないので、番地で出しています";
+  if (!recording?.clip || sameSizes(hello, machine.hello)) return null;
+  const sizes = (of) => `入力 ${of.input_bytes} バイト・出力 ${of.output_bytes} バイト`;
+  const now = machine.hello ? `今のPLC（${sizes(machine.hello)}）と違う` : "今のPLCと同じかわからない";
+  return `この記録は${sizes(hello)}のPLCのものです。${now}ので、信号名を使わず番地で出しています`;
 }
 
 function visible(signals) {
   const wanted = parts.search.value.normalize("NFKC").trim().toLowerCase();
-  return signals.filter((signal) => (picking || signal.added || !chosen.hidden.includes(signal.address))
+  return signals.filter((signal) => (picking || isChosen(signal))
     && [signal.name, signal.desc, signal.address].some((text) => text.normalize("NFKC").toLowerCase().includes(wanted)));
 }
 
@@ -106,7 +148,7 @@ function makeRow(signal) {
   return row;
 }
 
-function drawRow(row, signal, store, inputs) {
+function drawRow(row, signal, { recording, hello, image, unknown, stale, inputsOk }) {
   const box = row.querySelector("input");
   if (box) {
     box.hidden = !picking;
@@ -114,10 +156,17 @@ function drawRow(row, signal, store, inputs) {
   }
   const cell = row.lastElementChild;
   // Without the hello of this very PLC nobody knows what is at the address.
-  const bytes = store.hello && (signal.area === "I" ? store.image?.i : store.image?.q);
-  const text = store.hello && outside(signal, store.hello) ? "範囲外" : formatValue(readValue(bytes, signal));
-  drawValue(cell, text, store.stale);
-  setAttribute(cell, "data-untrusted", signal.area === "I" && Boolean(store.state) && !inputs.ok);
+  const bytes = hello && (signal.area === "I" ? image?.i : image?.q);
+  const text = hello && outside(signal, hello) ? "範囲外" : formatValue(readValue(bytes, signal), unknown);
+  drawValue(cell, text, stale);
+  setAttribute(cell, "data-untrusted", signal.area === "I" && !inputsOk);
+  // A record does not get old.
+  setAttribute(cell, "data-recorded", recording !== null);
+}
+
+function clearCell(cell) {
+  drawValue(cell, "", false);
+  for (const mark of ["data-untrusted", "data-recorded"]) setAttribute(cell, mark, false);
 }
 
 function outside({ area, byte }, hello) {
@@ -128,7 +177,8 @@ function outside({ area, byte }, hello) {
 function add(text) {
   const parsed = parseAddress(text);
   if (!parsed) return "番地が読めません。%IX1.3 か %QB0 の形で書いてください";
-  const { hello } = latest;
+  const source = sourceOf(latest);
+  const { hello } = source;
   if (!hello) return "PLCにつながってから足してください。番地の範囲がまだわかりません";
   const address = formatAddress(parsed);
   if (outside(parsed, hello)) {
@@ -136,7 +186,7 @@ function add(text) {
     const range = count ? `0 から ${count - 1} バイトです` : "ありません";
     return `${address} は範囲の外です。${parsed.area === "I" ? "入力" : "出力"}は ${range}`;
   }
-  const same = signalsOf(latest).find((signal) => signal.address === address);
+  const same = signalsOf(latest, source).find((signal) => signal.address === address);
   if (same && !chosen.hidden.includes(address)) return `${address} はもう出ています`;
   change((now) => {
     if (same) now.hidden = now.hidden.filter((each) => each !== address);

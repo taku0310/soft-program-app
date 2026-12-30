@@ -7,6 +7,7 @@ const ONLINE = 1;
 const HEALTH = ["未接続", "接続中", "切断"];
 
 export const UNKNOWN = "不明";
+export const NO_RECORD = "記録なし";
 export const NO_STEP = "工程なし";
 
 /** "%IX1.3" or "%QB0" as {area, byte, bit}, with bit null for a byte. null if it is neither. */
@@ -35,8 +36,8 @@ export function readValue(bytes, address) {
   return ((byte >> address.bit) & 1) === 1;
 }
 
-export function formatValue(value) {
-  if (value === null) return UNKNOWN;
+export function formatValue(value, unknown = UNKNOWN) {
+  if (value === null) return unknown;
   if (typeof value === "boolean") return value ? "ON" : "OFF";
   return `0x${value.toString(16).toUpperCase().padStart(2, "0")}（${value}）`;
 }
@@ -108,6 +109,12 @@ export function formatSeconds(us, like = 0) {
   return `${(Math.floor(us / 10 ** (6 - digits)) / 10 ** digits).toFixed(digits)}秒`;
 }
 
+/** How far two scans are apart, with the decimals it takes to tell one scan from the next. */
+export function formatDistance(us, cycleUs) {
+  // Rounded: the scans never come exactly one cycle apart.
+  return `${(us / 1e6).toFixed(cycleUs % 10_000 === 0 ? 2 : 3)}秒`;
+}
+
 /** The time of day in the browser's zone, with the date if it is not today's. */
 export function formatTime(ms) {
   const time = new Date(ms);
@@ -121,4 +128,249 @@ export function formatTime(ms) {
 export function formatAge(ms) {
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}秒前`;
   return ms < 3_600_000 ? `${Math.floor(ms / 60_000)}分前` : `${Math.floor(ms / 3_600_000)}時間前`;
+}
+
+// --- a clip: what /api/clips and /api/recent answer ---
+
+// The numbers of "state" events, by the names of state and stop lines.
+const STATE_NUMBERS = { none: 0, wait_link: 1, running: 2, stopped: 3 };
+
+const indexes = new WeakMap();
+
+/** What is looked up at every step, made once per clip: the clip can hold 100,000 events. */
+function indexOf(clip) {
+  if (!indexes.has(clip)) {
+    const segments = clip.segments.map(indexSegment);
+    indexes.set(clip, { segments, points: knownTimes(clip) });
+  }
+  return indexes.get(clip);
+}
+
+function indexSegment(segment) {
+  const changes = new Map();  // by kind and offset, each in the order of time
+  const scans = [];           // those in which anything changed
+  for (const [, scan, us, kind, offset, , , after] of segment.events) {
+    const key = `${kind}/${offset}`;
+    if (!changes.has(key)) changes.set(key, { kind, offset, scans: [], us: [], values: [] });
+    const change = changes.get(key);
+    change.scans.push(scan);
+    change.us.push(us);
+    change.values.push(after);
+    if (scans.at(-1) !== scan) scans.push(scan);
+  }
+  return { from: segment.from_scan, to: segment.to_scan, fromUs: segment.from_us, toUs: segment.to_us,
+    base: segment.base, changes, scans };
+}
+
+/** The scans with a time, in order. The ends of a segment can be estimates, and the clip does not say so. */
+function knownTimes({ segments, stop }) {
+  const points = { scans: [], us: [], exact: [] };
+  const add = (scan, us, exact) => {
+    if (points.scans.at(-1) === scan) {
+      if (!exact || points.exact.at(-1)) return;
+      points.us[points.us.length - 1] = us;
+      points.exact[points.exact.length - 1] = true;
+      return;
+    }
+    points.scans.push(scan);
+    points.us.push(us);
+    points.exact.push(exact);
+  };
+  for (const segment of segments) {
+    add(segment.from_scan, segment.from_us, false);
+    for (const [, scan, us] of segment.events) add(scan, us, true);
+    add(segment.to_scan, segment.to_us, false);
+  }
+  if (stop) {
+    const at = countUpTo(points.scans, stop.scan);
+    const there = points.scans[at - 1] === stop.scan ? 1 : 0;
+    for (const [name, value] of [["scans", stop.scan], ["us", stop.mono_us], ["exact", true]]) {
+      points[name].splice(at - there, there, value);
+    }
+  }
+  return points;
+}
+
+/** How many of the numbers, which are in order, are not above the limit. */
+function countUpTo(numbers, limit) {
+  let [low, high] = [0, numbers.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (numbers[middle] <= limit) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function segmentAt(clip, scan) {
+  return indexOf(clip).segments.find((segment) => segment.from <= scan && scan <= segment.to) ?? null;
+}
+
+/** The values at a scan: {i, q, step, state}, null for a byte nobody knows. null where nothing is recorded. */
+export function imageAt(clip, scan) {
+  const segment = segmentAt(clip, scan);
+  if (!segment) return null;
+  const image = { ...segment.base, i: [...segment.base.i], q: [...segment.base.q] };
+  for (const { kind, offset, scans, values } of segment.changes.values()) {
+    const count = countUpTo(scans, scan);
+    if (!count) continue;
+    if (kind === "I") image.i[offset] = values[count - 1];
+    else if (kind === "Q") image.q[offset] = values[count - 1];
+    else image[kind] = values[count - 1];
+  }
+  return image;
+}
+
+/** The values the stop line gives for its own scan. They are there even where the changes are lost. */
+export function imageOfStop(stop) {
+  const { step, state } = stop.diag;
+  return { i: bytesOf(stop.i), q: bytesOf(stop.q), step, state: STATE_NUMBERS[state] ?? state };
+}
+
+/** The PLC's clock at a scan. Only the scans of events and of the stop are exact, others are put between them. */
+export function timeOfScan(clip, scan) {
+  const { scans, us, exact } = indexOf(clip).points;
+  const count = countUpTo(scans, scan);
+  if (count && scans[count - 1] === scan) return { us: us[count - 1], exact: exact[count - 1] };
+  if (count && count < scans.length) {
+    const share = (scan - scans[count - 1]) / (scans[count] - scans[count - 1]);
+    return { us: Math.round(us[count - 1] + share * (us[count] - us[count - 1])), exact: false };
+  }
+  const near = count ? count - 1 : 0;
+  return { us: us[near] + (scan - scans[near]) * clip.hello.cycle_us, exact: false };
+}
+
+/** Whether there is a record of the scan. */
+export function isRecorded(clip, scan) {
+  return segmentAt(clip, scan) !== null;
+}
+
+/** The next scan (direction 1) or the one before (-1) in which anything changed, or null.
+ *
+ * A hole in the record is not jumped over: the first scan in it comes before what is behind it.
+ */
+export function changeFrom(clip, scan, direction, limit) {
+  const { segments } = indexOf(clip);
+  const ahead = (number) => (number - scan) * direction > 0;
+  const inside = segments.find((segment) => segment.from <= scan && scan <= segment.to);
+  if (inside) {
+    const found = direction > 0 ? inside.scans[countUpTo(inside.scans, scan)]
+      : inside.scans[countUpTo(inside.scans, scan - 1) - 1];
+    if (found !== undefined) return found;
+    const end = direction > 0 ? inside.to : inside.from;
+    return end === limit ? null : end + direction;
+  }
+  const stop = clip.stop && !isRecorded(clip, clip.stop.scan) && ahead(clip.stop.scan) ? clip.stop.scan : null;
+  const next = direction > 0 ? segments.find((segment) => ahead(segment.from))
+    : segments.findLast((segment) => ahead(segment.to));
+  if (!next) return stop;
+  // A segment without a change is still a place where the record goes on.
+  const there = direction > 0 ? next.scans[0] ?? next.from : next.scans.at(-1) ?? next.to;
+  return stop !== null && (there - stop) * direction > 0 ? stop : there;
+}
+
+/** When the step at the scan began: {us, known}. If that is not recorded, us is the oldest it was seen. */
+export function stepBegan(clip, scan) {
+  const segment = segmentAt(clip, scan);
+  if (!segment) return null;
+  const change = segment.changes.get("step/0");
+  const count = change ? countUpTo(change.scans, scan) : 0;
+  return count ? { us: change.us[count - 1], known: true } : { us: segment.fromUs, known: false };
+}
+
+/** The bits or the byte at an address over the whole clip, as in runsOf(). */
+export function runsOfAddress(clip, address) {
+  const offset = address.byte;
+  return runsOf(clip, [[address.area, offset]], (segment) => [segment.base[address.area.toLowerCase()][offset] ?? null],
+    ([byte]) => (byte === null || address.bit === null ? byte : ((byte >> address.bit) & 1) === 1));
+}
+
+/** The step and the state together over the whole clip. The values are "step/state". */
+export function runsOfStep(clip) {
+  return runsOf(clip, [["step", 0], ["state", 0]], ({ base }) => [base.step, base.state],
+    ([step, state]) => (step === null || state === null ? null : `${step}/${state}`));
+}
+
+/** How a value goes on over time: [{from, to, value}] in the PLC's time, null where nothing is recorded. */
+function runsOf(clip, keys, baseOf, read) {
+  const runs = [];
+  const { cycle_us: cycle } = clip.hello;
+  const { segments } = indexOf(clip);
+  for (const [at, segment] of segments.entries()) {
+    if (at) runs.push({ from: runs.at(-1).to, to: segment.fromUs, value: null });
+    const parts = baseOf(segment);
+    const lists = keys.map(([kind, offset]) => segment.changes.get(`${kind}/${offset}`));
+    let run = { from: segment.fromUs, to: 0, value: read(parts) };
+    for (const { us, part, value } of inOrder(lists)) {
+      parts[part] = value;
+      const now = read(parts);
+      if (now === run.value) continue;
+      // Several changes in one scan count as one.
+      if (us > run.from) runs.push({ ...run, to: us });
+      run = { from: us, to: 0, value: now };
+    }
+    // The last scan lasts until the next, which only counts where there is one.
+    const next = segments[at + 1];
+    runs.push({ ...run, to: segment.toUs + (next ? Math.min(cycle, next.fromUs - segment.toUs) : 0) });
+  }
+  return runs;
+}
+
+/** The changes of one or two addresses, in the order of time. */
+function* inOrder([first, second]) {
+  let [one, two] = [0, 0];
+  const [length, others] = [first?.us.length ?? 0, second?.us.length ?? 0];
+  while (one < length || two < others) {
+    if (two >= others || (one < length && first.us[one] <= second.us[two])) {
+      yield { us: first.us[one], part: 0, value: first.values[one++] };
+    } else {
+      yield { us: second.us[two], part: 1, value: second.values[two++] };
+    }
+  }
+}
+
+/** The runs as blocks of whole pixels that do not overlap, so at most one per pixel: [{from, to, value, kind}].
+ *
+ * kind is "none" for no record, "value", or "many" where changes are too close together to show each.
+ */
+export function packRuns(runs, { startUs, endUs, width }) {
+  const scale = width / (endUs - startUs);
+  const pixel = (us) => Math.min(Math.round((us - startUs) * scale), width);
+  if (endUs === startUs) {
+    // A record of one scan.
+    const value = runs.at(-1)?.value ?? null;
+    return [{ from: 0, to: width, value, kind: value === null ? "none" : "value" }];
+  }
+  const blocks = [];
+  const add = (from, to, value, kind) => {
+    const last = blocks.at(-1);
+    if (last && last.to === from && last.kind === kind && kind !== "value") last.to = to;
+    else blocks.push({ from, to, value, kind });
+  };
+  for (const { from, to, value } of withHoles(runs, startUs, endUs)) {
+    const free = blocks.at(-1)?.to ?? 0;
+    const start = Math.max(pixel(from), free);
+    if (pixel(to) > start) {
+      add(start, pixel(to), value, value === null ? "none" : "value");
+      continue;
+    }
+    if (start >= width) {
+      // What begins with the last scan still has to be seen.
+      const last = blocks.at(-1);
+      if (last.to - last.from < 2) continue;
+      last.to = width - 1;
+    }
+    add(Math.min(start, width - 1), Math.min(start, width - 1) + 1, null, value === null ? "none" : "many");
+  }
+  return blocks;
+}
+
+/** The runs, with what is not recorded before the first and after the last. */
+function withHoles(runs, startUs, endUs) {
+  const first = runs.length ? runs[0].from : endUs;
+  const last = runs.length ? runs.at(-1).to : endUs;
+  return [
+    ...(first > startUs ? [{ from: startUs, to: first, value: null }] : []), ...runs,
+    ...(last < endUs ? [{ from: last, to: endUs, value: null }] : []),
+  ];
 }

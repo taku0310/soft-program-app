@@ -2,11 +2,13 @@
 // Starts the page: what it knows (the store), the connection to the tool, and the frame around the views.
 
 import { drawList, el, setAttribute, setText } from "./dom.js";
-import { bytesOf } from "./model.js";
+import { bytesOf, formatTime } from "./model.js";
 import * as history from "./panels/history.js";
 import * as statusbar from "./panels/statusbar.js";
 import * as watchlist from "./panels/watchlist.js";
+import { Recording } from "./recording.js";
 import { monitor } from "./views/monitor.js";
+import { replay } from "./views/replay.js";
 
 const STALE_MS = 1000;
 const RETRY_MS = 1000;
@@ -18,15 +20,21 @@ const NO_TOOL = {
   command: null, detail: null,
 };
 
-const VIEWS = { monitor };
-const MODES = [{ label: "モニタ", view: "monitor" }];
-const TABS = { monitor: "停止診断" };
+const VIEWS = { monitor, replay };
+const MODES = [{ label: "モニタ", view: "monitor" }, { label: "リプレイ", view: "replay" }];
+const TABS = { monitor: () => "停止診断", replay: replayTab };
+
+function replayTab({ recording }) {
+  if (recording.key === null) return "運転記録 直近";
+  return recording.clip ? `運転記録 ${formatTime(recording.clip.stop.wall_us / 1000)} の停止` : "運転記録";
+}
 
 /** The tree. An item without a view is only text; one that is disabled comes in a later stage. */
 function treeItems({ machine }) {
   return [
     { label: machine?.name ?? "", view: null, disabled: false },
     { label: "停止診断", view: "monitor", disabled: false },
+    { label: "運転記録／リプレイ", view: "replay", disabled: false },
     { label: signalsLabel(machine), view: null, disabled: false },
     { label: "ST（段階2で追加）", view: null, disabled: true },
     { label: "ラダー（段階4で追加）", view: null, disabled: true },
@@ -75,6 +83,9 @@ class Store {
   machine = null;   // /api/machine
   stops = [];       // the items of /api/stops
   chosen = null;    // the key of the stop someone opened, or null for what is now
+  recording = null; // what the Replay view looks at; it stays while the Monitor view shows the same stop
+  #following = false;  // the chosen stop was seen as that of now, so the Monitor view goes on when the PLC does
+  #known = null;       // the keys of the stops that were there when the recording was opened
   #records = new Map();  // by key: {status: "loading" | "ready" | "missing", stop, hello}
   #connected = false;
   #revision = null;       // of the history, as the newest view says
@@ -97,6 +108,7 @@ class Store {
 
   /** Has the page drawn once, however often this is called before the next frame. */
   changed() {
+    if (this.view === "monitor" && this.chosen !== null && this.chosen === this.currentKey) this.#following = true;
     this.#loadRecord(this.shownStop()?.key);
     this.draw();
   }
@@ -165,14 +177,14 @@ class Store {
     return this.#stopsRevision !== this.#revision;
   }
 
-  /** The stop to show: the chosen one, else that of now, else null.
+  /** The stop the Monitor view shows: the chosen one, else that of now, else null.
    *
    * {key, item, record, current}: item is from the history and record from its clip, each null until it is there.
    * Only the newest stop of a PLC that is still stopped is current.
    */
   shownStop() {
-    const now = this.state?.diag.state === "stopped" ? this.#newestStop() : null;
-    if (this.chosen !== null) {
+    const now = this.#currentStop();
+    if (this.chosen !== null && !this.#following) {
       const item = this.stops.find((each) => each.key === this.chosen) ?? null;
       return { key: this.chosen, item, record: this.#records.get(this.chosen) ?? null, current: now?.key === this.chosen };
     }
@@ -180,21 +192,69 @@ class Store {
     return { key: now?.key ?? null, item: now, record: this.#records.get(now?.key) ?? null, current: true };
   }
 
-  #newestStop() {
-    const [item] = this.stops;
-    return !this.stopsPending && item?.current && item.boot === this.boot ? item : null;
+  /** The key of the stop the PLC is in now, whatever the page shows. */
+  get currentKey() {
+    return this.#currentStop()?.key ?? null;
   }
 
-  /** Opens a stop, or with null goes back to what is now. */
-  choose(key) {
+  #currentStop() {
+    const [item] = this.stops;
+    const isNow = this.state?.diag.state === "stopped" && !this.stopsPending && item?.current && item.boot === this.boot;
+    return isNow ? item : null;
+  }
+
+  /** Opens a stop in the Replay view, at the moment of the stop. */
+  open(key) {
     this.chosen = key;
-    this.changed();
+    this.#following = false;
+    this.#record(key);
+    this.show("replay");
+  }
+
+  /** Goes back to what is now. */
+  backToNow() {
+    this.chosen = null;
+    this.#following = false;
+    this.show("monitor");
   }
 
   /** Changes the view in the centre. */
   show(view) {
+    // The newest scans are other ones each time. A chosen stop is still where it was left.
+    if (view === "replay" && this.view !== "replay" && (this.chosen === null || this.recording?.key !== this.chosen)) {
+      this.#record(this.chosen);
+    }
+    // Whether the stop is that of now is looked at anew.
+    if (view !== this.view) this.#following = false;
     this.view = view;
     this.changed();
+  }
+
+  #record(key) {
+    this.recording?.drop();
+    this.#known = this.#stopKeys();
+    this.recording = new Recording(key, {
+      getJson, changed: () => this.changed(), boot: () => this.boot, clock: (boot) => this.#clockOf(boot),
+    });
+  }
+
+  /** null before the first answer. */
+  #stopKeys() {
+    return this.#stopsRevision === null ? null : new Set(this.stops.map((item) => item.key));
+  }
+
+  /** Whether the PLC has stopped again since the recording was opened. */
+  get hasNewStop() {
+    this.#known ??= this.#stopKeys();
+    const [newest] = this.stops;
+    return newest !== undefined && this.#known !== null && !this.#known.has(newest.key);
+  }
+
+  /** One moment by the clock of a PLC and as time of day: {us, wallUs}, or null if that PLC is gone. */
+  #clockOf(boot) {
+    if (boot !== this.boot) return null;
+    if (this.state) return { us: this.state.mono_us, wallUs: this.state.wall_us };
+    return this.hello && { us: this.hello.start_mono_us, wallUs: this.hello.start_wall_us };
   }
 
   /** Gets what the stop line says. It never changes, so once is enough. */
@@ -239,7 +299,7 @@ function drawFrame(store) {
       setText(element, item.label);
       setAttribute(element, "aria-current", item.view === store.view ? "true" : null);
     });
-  setText($("tab"), TABS[store.view]);
+  setText($("tab"), TABS[store.view](store));
 }
 
 function viewButton(store, { label, view }) {

@@ -27,7 +27,8 @@ export const monitor = {
     drawTexts(parts.causes, causes);
     drawTexts(parts.recoveries, recoveries);
     parts.recovery.hidden = !recoveries.length;
-    parts.back.hidden = store.chosen === null || Boolean(stop?.current);
+    // Without a current stop to follow, one that is shown is of the past.
+    parts.back.hidden = !stop || stop.current;
   },
 
   unmount() {
@@ -39,11 +40,11 @@ function makeParts(store) {
   const [when, together, elapsed, limit, wait] = NOTES.map((id) => el("p", { id, hidden: true }));
   const which = el("b", { id: "which" });
   const back = el("button", { type: "button", className: "btn", hidden: true }, "今の値に戻る");
-  back.addEventListener("click", () => store.choose(null));
+  back.addEventListener("click", () => store.backToNow());
   const title = el("h1", { id: "title" });
   const causes = el("ul", { id: "causes" });
   const headline = el("div", { className: "stop", id: "headline" }, title, when, together, causes, elapsed, limit);
-  const conditions = makeTable("conditions", ["条件", "必要", "止まった瞬間", "今"]);
+  const conditions = makeConditionsOfStop("conditions");
   const advance = makeTable("advance", ["条件", "必要", "今"]);
   const keep = makeTable("keep", ["条件", "必要", "今"]);
   const devices = makeTable("devices", ["機器", "状態"]);
@@ -108,14 +109,7 @@ function drawRecord(store, { stop, hello }, current, notes) {
   }
   if (!causes.length) notes.wait = "原因の記録がありません";
   const conds = matchConditions(stop, current ? store.state : null, hello.conds);
-  const marks = marksOf(store);
-  parts.conditions.tHead.rows[0].cells[3].hidden = !current;
-  drawConditions(parts.conditions, conds, true, (row, cond) => {
-    drawCell(row.cells[2], cond.atStop);
-    row.cells[3].hidden = !current;
-    if (current) drawCell(row.cells[3], cond.now, marks);
-    else clearCell(row.cells[3]);
-  });
+  drawConditionsOfStop(parts.conditions, conds, current ? marksOf(store) : null);
   const ways = causes.map((id) => hello.causes.find((cause) => cause.id === id)?.recovery).filter(Boolean);
   return { notes, recoveries: [...new Set(ways)], section: conds.length ? "conditions" : null };
 }
@@ -177,6 +171,21 @@ function drawDevices(state, hello, stale) {
 }
 
 // --- tables of conditions ---
+
+export function makeConditionsOfStop(id) {
+  return makeTable(id, ["条件", "必要", "止まった瞬間", "今"]);
+}
+
+/** marks are those of the values of now, or null to leave these out. */
+export function drawConditionsOfStop(table, conds, marks) {
+  table.tHead.rows[0].cells[3].hidden = !marks;
+  drawConditions(table, conds, true, (row, cond) => {
+    drawCell(row.cells[2], cond.atStop);
+    row.cells[3].hidden = !marks;
+    if (marks) drawCell(row.cells[3], cond.now, marks);
+    else clearCell(row.cells[3]);
+  });
+}
 
 /** Those that were not met come first. A group is met by any one of its conditions, and stays together. */
 function drawConditions(table, conds, mark, drawValues) {

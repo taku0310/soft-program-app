@@ -99,6 +99,15 @@ class Plc:
             self._serial += 1
             self.write({**self._line("stop"), "serial": self._serial}, *self._events(), self._line("state"))
 
+    def lose(self, scans: int, events: int = 5, **state) -> None:
+        """Changes that are overwritten before anyone reads them. The next event shows the hole."""
+        with self._lock:
+            self.scan += scans
+            self._seq += events
+            self.now.update(state)
+            self._told = {"I": self.now["i"], "Q": self.now["q"], "step": self.now["diag"]["step"],
+                          "state": _STATE_NUMBERS[self.now["diag"]["state"]]}
+
     def run(self) -> None:
         """Goes on scanning, with a state every 100 ms as softplc-watch writes it."""
         self._ended.clear()

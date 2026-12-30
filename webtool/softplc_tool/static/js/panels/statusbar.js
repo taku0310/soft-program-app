@@ -29,7 +29,9 @@ export function updateStale(store) {
 export function update(store) {
   drawConnection(store);
   const { reason } = trust(store.state, store.hello);
-  setNote(parts.distrust, reason && `入力の値は信用できない：${reason}`);
+  // Beside a replay it has to be clear that this is not about the values shown there.
+  const now = store.view === "replay" ? "今の" : "";
+  setNote(parts.distrust, reason && `${now}入力の値は信用できない：${reason}`);
   drawBar(store);
 }
 

@@ -26,6 +26,18 @@ def expect_rows(page, table: str, expected: list[list[str]]) -> None:
     assert rows(page, table) == expected
 
 
+def open_stop(page, at: int = 0) -> None:
+    """Chooses a stop, which opens the Replay view on it, and goes back to the Monitor view with it."""
+    page.locator("#history tbody tr").nth(at).click()
+    expect(page.locator("#replay")).to_be_visible()
+    show_monitor(page)
+
+
+def show_monitor(page) -> None:
+    page.locator("#modes").get_by_role("button", name="モニタ").click()
+    expect(page.locator("#monitor")).to_be_visible()
+
+
 def watched(page, address: str):
     return page.locator(f'#watch tr[data-address="{address}"] [data-cell="value"]')
 
@@ -118,7 +130,7 @@ def test_past_stop(tool, page):
     tool.plc.boot(hello(boot="00000000000000b2", steps=steps), i=b"\x01\x01\x00", diag=RUNNING)
     expect(page.locator("#title")).to_have_text("運転中：工程「別の工程」")
     expect(page.locator("#conditions")).to_be_hidden()
-    page.locator("#history tbody tr").click()
+    open_stop(page)
     expect(page.locator("#title")).to_have_text("工程「確認待ち」で止まりました")
     expect(page.locator("#which")).to_have_text("過去の停止")
     expect_rows(page, "#conditions", [["確認", "ON", "OFF"], ["リモートI/O接続", "接続中", "接続中"]])
@@ -133,10 +145,10 @@ def test_past_stop_with_a_group_fills_the_table(tool, page):
     show(tool, page)
     heading = page.locator("#conditions tr[data-group] td")
     expect(heading).to_have_js_property("colSpan", 4)
-    page.locator("#history tbody tr").click()
+    open_stop(page)
     tool.plc.set(diag=RUNNING)
     expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
-    page.locator("#history tbody tr").click()
+    open_stop(page)
     expect(page.locator("#which")).to_have_text("過去の停止")
     expect(heading).to_have_js_property("colSpan", 3)
     head, row = (page.locator(f"#conditions {part}").first.evaluate(
@@ -152,10 +164,37 @@ def test_current_stop_stays_live(tool, page):
     tool.plc.stop(41)
     show(tool, page)
     expect(page.locator("#which")).to_have_text("今の停止")
-    page.locator("#history tbody tr").click()
+    open_stop(page)
     page.wait_for_timeout(300)
     expect(page.get_by_role("button", name="今の値に戻る")).to_be_hidden()
     tool.plc.set(diag=RUNNING)
+    expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
+    # Also when an older stop was shown before.
+    tool.plc.stop(diag={**STOPPED, "step": 1})
+    expect(page.locator("#title")).to_have_text("工程「準備」で止まりました")
+    open_stop(page, 1)
+    expect(page.locator("#which")).to_have_text("過去の停止")
+    open_stop(page, 0)
+    expect(page.locator("#which")).to_have_text("今の停止")
+    expect(page.get_by_role("button", name="今の値に戻る")).to_be_hidden()
+    tool.plc.set(diag=RUNNING)
+    expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
+
+
+def test_stop_that_ends_during_the_replay(tool, page):
+    """It was the stop of now when it was opened, and is one of the past when the Monitor view comes back."""
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page)
+    open_stop(page)
+    expect(page.locator("#which")).to_have_text("今の停止")
+    page.locator("#history tbody tr").click()
+    expect(page.locator("#replay")).to_be_visible()
+    tool.plc.set(diag=RUNNING)
+    expect(page.locator("#status-state")).to_have_text("運転中")
+    show_monitor(page)
+    expect(page.locator("#which")).to_have_text("過去の停止")
+    page.get_by_role("button", name="今の値に戻る").click()
     expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
 
 
@@ -456,7 +495,7 @@ def test_names_are_text(tool, page):
     for box in ("html", "#center", "#history-body", "#watch-body"):
         wide, seen = page.locator(box).evaluate("box => [box.scrollWidth, box.clientWidth]")
         assert wide <= seen, box
-    page.locator("#history tbody tr").nth(1).click()
+    open_stop(page, 1)
     expect(page.locator("#title")).to_have_text(f"工程「{evil}」で止まりました")
     expect(page.locator("#history tbody tr").nth(1)).to_contain_text(evil)
     expect(page.locator("img")).to_have_count(0)
@@ -509,9 +548,11 @@ def test_keyboard(tool, page):
         if second.evaluate("row => row.contains(document.activeElement)"):
             break
     page.keyboard.press("Enter")
+    expect(page.locator("#replay")).to_be_visible()
+    assert second.evaluate("row => row.contains(document.activeElement)")  # still there after the drawing
+    show_monitor(page)
     expect(page.locator("#title")).to_have_text("工程「確認待ち」で止まりました")
     expect(page.locator("#which")).to_have_text("過去の停止")
-    assert second.evaluate("row => row.contains(document.activeElement)")  # still there after the drawing
 
 
 def test_typing_is_not_disturbed(tool, page):

@@ -15,16 +15,12 @@ export function mount(root, store) {
       el("th", { className: "step-col" }, "工程"), el("th", {}, "理由"))), rows), empty);
   rows.addEventListener("click", (event) => {
     const row = event.target.closest("tr");
-    if (!row) return;
-    // The stop of now is what the live view shows, and that goes on when the PLC does.
-    const shown = store.shownStop();
-    store.choose(shown?.current && shown.key === row.dataset.key ? null : row.dataset.key);
-    store.show("monitor");
+    if (row) store.open(row.dataset.key);
   });
 }
 
 export function update(store) {
-  const shown = store.shownStop()?.key;
+  const shown = store.view === "replay" ? store.recording.key : store.shownStop()?.key;
   drawList(rows, store.stops, (item) => item.key, makeRow, (row, item) => {
     const [time, step, causes] = row.cells;
     setText(time.firstChild, formatTime(item.wall_us / 1000));
