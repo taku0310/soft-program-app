@@ -25,7 +25,7 @@
 
 | 順 | リポジトリ | 内容 | 始める条件 |
 |---|---|---|---|
-| 1 | soft-program-app | この計画の Task 1〜7（了承があれば Task S も） | この計画書の承認。1-B を待たない |
+| 1 | soft-program-app | この計画の Task 1〜7 と Task S | この計画書の承認。1-B を待たない |
 | 2 | virtual-commissioning | Task 8 | 1-B（PR #5）と、上の1のPRがマージ済み |
 | 3 | soft-program-app | 1-C2 の Task 1〜7 | 上の1がマージ済み。2は待たない |
 | 4 | virtual-commissioning | 1-C2 の Task 8 | 上の2と3がマージ済み |
@@ -518,9 +518,9 @@ git commit -m "Look back at the scans around a stop"
 
 ---
 
-### Task S: 停止の記録をファイルに残す（ユーザーの了承が要る）
+### Task S: 停止の記録をファイルに残す
 
-**了承がなければ、この Task を飛ばす。** ほかの Task はこれを使わない。中身は設計書の 8.3（提案）。Task 6 のあと、Task 7 の前に行う。
+2026-12-30 にユーザーが了承した。中身は設計書の 8.3。ほかの Task はこれを使わない。Task 6 のあと、Task 7 の前に行う。
 
 **Files:**
 - Create: `webtool/softplc_tool/archive.py`、`webtool/tests/test_archive.py`
@@ -568,10 +568,10 @@ class Archive:
 - [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'archive or history_buttons'`。Expected: FAIL
 - [ ] **Step 3: 実装する**
 - [ ] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
-- [ ] **Step 5: コミット** — 設計書の「提案、未承認」の印を、了承の日付に直して一緒に入れる
+- [ ] **Step 5: コミット**
 
 ```bash
-git add webtool docs
+git add webtool
 git commit -m "Keep the record of a stop after the PLC restarts"
 ```
 
@@ -717,7 +717,7 @@ python3 -m venv .venv
 | 8章 停止の記録を、PLCの再起動のあとも表示し続ける | Task 3、6 |
 | 8.1 知らない種類、画面の差し替え | Task 3、5 |
 | 8.2 左右に分けられる作り | Task 6 |
-| 8.3 停止の記録の保存（提案、未承認） | Task S |
+| 8.3 停止の記録の保存 | Task S |
 | 9章 安全 | Task 1、2、4 |
 | 10章 | 上の「品質の目標と、確かめる Step」 |
 | 11章 通し（停止の表示） | Task 8 |
