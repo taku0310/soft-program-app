@@ -25,7 +25,7 @@
 
 | 順 | リポジトリ | 内容 | 始める条件 |
 |---|---|---|---|
-| 1 | soft-program-app | この計画の Task 1〜7 | この計画書の承認。1-B を待たない |
+| 1 | soft-program-app | この計画の Task 1〜7（了承があれば Task S も） | この計画書の承認。1-B を待たない |
 | 2 | virtual-commissioning | Task 8 | 1-B（PR #5）と、上の1のPRがマージ済み |
 | 3 | soft-program-app | 1-C2 の Task 1〜7 | 上の1がマージ済み。2は待たない |
 | 4 | virtual-commissioning | 1-C2 の Task 8 | 上の2と3がマージ済み |
@@ -518,6 +518,65 @@ git commit -m "Look back at the scans around a stop"
 
 ---
 
+### Task S: 停止の記録をファイルに残す（ユーザーの了承が要る）
+
+**了承がなければ、この Task を飛ばす。** ほかの Task はこれを使わない。中身は設計書の 8.3（提案）。Task 6 のあと、Task 7 の前に行う。
+
+**Files:**
+- Create: `webtool/softplc_tool/archive.py`、`webtool/tests/test_archive.py`
+- Modify: `webtool/softplc_tool/session.py`、`server.py`、`__main__.py`、`static/js/panels/history.js`、`webtool/tests/test_page_monitor.py`
+
+**Interfaces:**
+- Consumes: Task 3 の clip（この形のままファイルに書く）、`Equipment.id`
+- Produces:
+
+```python
+class Archive:
+    def __init__(self, folder: Path, max_files: int = 200, max_events: int = 5000) -> None
+    def save(self, clip: dict) -> None       # <key>.json。同じ key は置き換える
+    def load(self) -> tuple[list[dict], int] # 読めた clip（新しい順）と、壊れていた数
+    def delete(self, key: str) -> None
+    def delete_all(self) -> int
+```
+
+`POST /api/stops/{key}/delete` と `POST /api/stops/delete-all`。`GET /api/stops` の各項目に `"saved": bool`、全体に `"archive": {"folder","problem","damaged"}` を足す。
+
+決まり:
+
+- 場所は `~/.softplc-tool/<Equipment.id>/stops/`。環境変数 `SOFTPLC_TOOL_HOME` で `~/.softplc-tool` を替えられる（試験のため）。フォルダは0700、ファイルは0600。一時ファイルに書いてから置き換える。
+- 停止を受け取ったらすぐ保存し、停止の5秒後のスキャンが届くか、PLCが入れ替わったら、もう一度保存する。書き込みは別のスレッドで行い、読み取りと画面を待たせない。
+- 200件を超えたら、停止の時刻が古いものから消す。変化が5,000件を超える clip は、停止に近いものを残し、`segments` の始めの値を合わせる。
+- `key` は `[0-9a-f]{16}-[0-9]{1,20}` だけを受け付け、ファイル名に使う前に調べる。`delete_all` が消すのは、この形の名前の `.json` だけ。
+- 同じ停止がPLCからもう一度届いても、履歴では1件にする。画面で消した停止は、ツールを閉じるまで保存し直さない。
+- 保存できなければ、履歴の上に理由を出し、監視は続ける。次の停止でまた試す。
+
+- [ ] **Step 1: 失敗する試験を書く**
+
+| 試験 | 確かめること |
+|---|---|
+| `test_saved_at_once_and_again` | 停止の直後にファイルがあり、5秒後の `state` のあとは `to_us` が停止の5秒後まで延びている |
+| `test_history_survives_the_tool` | 作り直した `Archive` と `Session` で、前の停止を開ける |
+| `test_no_duplicates` | 保存済みの停止がPLCから届いても1件 |
+| `test_limit` | 201件目で、一番古い1件だけが消える |
+| `test_many_events_are_trimmed` | 6,000件の clip が5,000件になり、停止時点の値は同じ |
+| `test_damaged_file` | 途中で切れたJSONと、`"v": 2` のファイルを読み飛ばし、数が2 |
+| `test_disk_full` | 書き込みが `OSError` でも `state` の更新が続き、理由が出る |
+| `test_delete_all_leaves_other_files` | フォルダに置いた `memo.txt` が残る |
+| `test_no_settings_in_the_file` | ファイルに `SOFTPLC_` がない |
+| `test_history_buttons`（画面） | 「保存済み」が出る。1件消す、すべて消す、のどちらも確認が出て、「キャンセル」では消えない |
+
+- [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'archive or history_buttons'`。Expected: FAIL
+- [ ] **Step 3: 実装する**
+- [ ] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
+- [ ] **Step 5: コミット** — 設計書の「提案、未承認」の印を、了承の日付に直して一緒に入れる
+
+```bash
+git add webtool docs
+git commit -m "Keep the record of a stop after the PLC restarts"
+```
+
+---
+
 ### Task 7: 本物のPLCでの確認、文書、PR
 
 **Files:**
@@ -658,6 +717,7 @@ python3 -m venv .venv
 | 8章 停止の記録を、PLCの再起動のあとも表示し続ける | Task 3、6 |
 | 8.1 知らない種類、画面の差し替え | Task 3、5 |
 | 8.2 左右に分けられる作り | Task 6 |
+| 8.3 停止の記録の保存（提案、未承認） | Task S |
 | 9章 安全 | Task 1、2、4 |
 | 10章 | 上の「品質の目標と、確かめる Step」 |
 | 11章 通し（停止の表示） | Task 8 |
