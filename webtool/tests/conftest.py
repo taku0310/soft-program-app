@@ -20,6 +20,14 @@ def pytest_runtest_setup(item):
         pytest.fail("set SOFTPLC_BUILD_DIR to the folder of a built softplc", pytrace=False)
 
 
+@pytest.fixture(autouse=True)
+def tool_home(tmp_path, monkeypatch) -> Path:
+    """Where the tool saves stops, also when it is started as a process: never in the real home folder."""
+    home = tmp_path / "tool-home"
+    monkeypatch.setenv("SOFTPLC_TOOL_HOME", str(home))
+    return home
+
+
 class FakeDocker:
     """The folder of the fake `docker` command and what the test tells it to do."""
 

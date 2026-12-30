@@ -16,6 +16,7 @@ from aiohttp import web
 
 from softplc_tool import __main__ as tool
 from softplc_tool import server as server_module
+from softplc_tool.archive import Archive
 from softplc_tool.equipment import load_equipment
 from softplc_tool.server import make_app
 from softplc_tool.session import Session
@@ -159,7 +160,9 @@ async def test_machine_without_a_signal_file(tmp_path):
 
 async def test_stops_and_clips(tmp_path):
     async with serving(folder_of_machine(tmp_path)) as server:
-        assert await server.get("/api/stops") == (200, {"revision": 0, "items": []})
+        assert await server.get("/api/stops") == (200, {
+            "revision": 0, "items": [], "deleted": [],
+            "archive": {"folder": None, "problem": None, "damaged": 0, "loading": False}})
         assert (await server.get("/api/recent"))[0] == 404
         assert (await server.get(f"/api/clips/{KEY}"))[0] == 404
         for line in RECORDED:
@@ -176,6 +179,37 @@ async def test_stops_and_clips(tmp_path):
         status, recent = await server.get("/api/recent")
         assert (status, recent["key"], recent["stop"]) == (200, None, None)
         assert recent["segments"]
+
+
+async def test_delete_stops(tmp_path):
+    session = Session(Archive(tmp_path / "machine" / "stops"))
+    for line in RECORDED:
+        session.feed(line)
+    other = {**HELLO, "boot": "18f86b7a61d5864a"}
+    async with serving(folder_of_machine(tmp_path), session) as server:
+        async def post(path: str) -> int:
+            async with server.client.post(server.url + path, headers={"Origin": server.url}) as response:
+                return response.status
+
+        await until(lambda: session.stops()[0]["saved"])
+        for key in ("x", "18F86B7A61D58649-1", "18f86b7a61d58649-1%0A", "18f86b7a61d58649-2"):
+            assert await post(f"/api/stops/{key}/delete") == 404, key
+        assert await post(f"/api/stops/{KEY}/delete") == 204
+        assert await post(f"/api/stops/{KEY}/delete") == 404
+        _, stops = await server.get("/api/stops")
+        # The PLC still stands there.
+        assert [(item["key"], item["deleted"]) for item in stops["items"]] == [(KEY, True)]
+        assert stops["deleted"] == [KEY]
+        assert (await server.get(f"/api/clips/{KEY}"))[0] == 200
+        session.feed(other)
+        assert (await server.get(f"/api/clips/{KEY}"))[0] == 404
+        session.feed({**next(line for line in RECORDED if line["type"] == "stop"), "serial": 7})
+        assert await post("/api/stops/delete-all") == 204
+        _, stops = await server.get("/api/stops")
+        assert stops["deleted"] == [KEY, "18f86b7a61d5864a-7"]
+    session.close()
+    session.wait_saved(5)
+    assert list((tmp_path / "machine" / "stops").iterdir()) == []
 
 
 async def test_clip_arguments(tmp_path):
@@ -235,7 +269,7 @@ async def test_every_changing_route_checks_origin(tmp_path):
         called.append(request.path)
         return web.Response()
 
-    # There is no changing route yet, so one is added: the check must not be per route.
+    # One that did not think of it: the check must not be per route.
     def add_route(app):
         app.router.add_post("/api/added", change)
 
@@ -243,8 +277,9 @@ async def test_every_changing_route_checks_origin(tmp_path):
     async with serving(folder_of_machine(tmp_path), prepare=lambda app: (add_route(app), apps.append(app))) as server:
         changing = [(route.method, route.resource.canonical) for route in apps[0].router.routes()
                     if route.method not in ("GET", "HEAD")]
-        assert ("POST", "/api/added") in changing
-        for method, path in [*changing, ("POST", "/api/stops"), ("DELETE", "/")]:
+        assert set(changing) == {("POST", "/api/added"), ("POST", "/api/stops/{key}/delete"),
+                                 ("POST", "/api/stops/delete-all")}
+        for method, path in [*changing, ("POST", f"/api/stops/{KEY}/delete"), ("POST", "/api/stops"), ("DELETE", "/")]:
             for headers in ({}, {"Origin": "null"}, {"Origin": "http://evil.example"}):
                 async with server.client.request(method, server.url + path, headers=headers) as response:
                     assert response.status == 403, (method, path, headers)
@@ -277,7 +312,7 @@ async def test_first_view_and_only_changes(tmp_path):
         assert await next_view(ws) == {
             "type": "view",
             "connection": {"kind": "connecting", "message": "PLCにつないでいます", "command": None, "detail": None},
-            "boot": None, "stops": 0, "age_ms": None, "state": None,
+            "boot": None, "stops": 0, "saved": 1, "age_ms": None, "state": None,
         }
         with pytest.raises(TimeoutError):
             await next_view(ws, 0.6)
@@ -541,6 +576,53 @@ async def test_ctrl_c(fake_docker, tmp_path, watch, number):
     async with asyncio.timeout(2):
         while not all(is_gone(pid) for pid in pids):
             await asyncio.sleep(0.02)
+
+
+async def test_stop_is_saved_when_the_tool_ends(fake_docker, tmp_path, tool_home):
+    """The five seconds after the stop have not passed yet."""
+    fake_docker.lines(*(line for line in RECORDED if line["type"] != "state" or line["scan"] < 60))
+    port = free_port()
+    async with command("--port", str(port), str(folder_of_machine(tmp_path))) as process:
+        await first_line(process)
+        async with aiohttp.ClientSession() as client:
+            items = []
+            while not items:
+                async with client.get(f"http://127.0.0.1:{port}/api/stops") as response:
+                    items = (await response.json())["items"]
+        await asyncio.sleep(0.3)
+        process.send_signal(signal.SIGINT)
+        assert await finished(process) == (0, "", "")
+    [path] = tool_home.glob("*/stops/*.json")
+    assert path.name == f"{KEY}.json"
+    [segment] = json.loads(path.read_text())["segments"]
+    assert segment["from_scan"] <= 41 <= segment["to_scan"]
+
+
+async def test_disk_that_hangs_does_not_keep_the_tool(fake_docker, tmp_path):
+    fake_docker.lines(*RECORDED)
+    script = ("import os, sys, time\n"
+              "from softplc_tool.__main__ import main\n"
+              "os.fsync = lambda file: time.sleep(60)\n"
+              "sys.exit(main(sys.argv[1:]))\n")
+    port = free_port()
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", script, "--port", str(port), str(folder_of_machine(tmp_path)),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        await first_line(process)
+        async with aiohttp.ClientSession() as client:
+            url = f"http://127.0.0.1:{port}"
+            async with client.ws_connect(f"{url}/ws", origin=url) as ws:
+                while (await next_view(ws))["state"] is None:
+                    pass
+                sent = time.monotonic()
+                process.send_signal(signal.SIGINT)
+                assert (await finished(process))[::2] == (0, "")
+                assert time.monotonic() - sent < 2.0
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.communicate()
 
 
 async def test_ignored_sighup_stays_ignored(fake_docker, tmp_path):

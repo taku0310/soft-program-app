@@ -5,11 +5,12 @@ import logging
 import time
 from dataclasses import dataclass
 
+from .archive import Archive, Keeper
 from .timeline import BadLine, Timeline, whole
 from .watcher import Connection
 
 MAX_STOPS = 200
-# What is kept of a stop once its PLC is gone.
+# What is saved of a stop, and kept once its PLC is gone.
 KEPT_BEFORE_US = 10_000_000
 KEPT_AFTER_US = 5_000_000
 
@@ -37,20 +38,23 @@ class _Run:
 
 @dataclass
 class _Stop:
-    item: dict  # for stops(), but for "current"
+    item: dict  # from _describe
     line: dict
     kept: dict | None = None  # the clip, once its PLC is gone
 
 
 class Session:
-    def __init__(self) -> None:
-        self.revision = 0
+    def __init__(self, archive: Archive | None = None) -> None:
+        self.revision = 0  # of the stops the PLC has told of
         self.hello: dict | None = None
         self.state: dict | None = None
         self.state_received: float | None = None
         self.connection = Connection("connecting", "PLCにつないでいます")
         self._run: _Run | None = None
         self._stops: dict[str, _Stop] = {}  # oldest first
+        # Those that are saved again when the record goes on, and whether all that is kept after them was there once.
+        self._unfinished: dict[str, bool] = {}
+        self._keeper = Keeper(archive, _describe)
         self._logged: set[str] = set()
 
     def set_connection(self, c: Connection) -> None:
@@ -68,18 +72,62 @@ class Session:
                              problem, line.get("type"))
 
     def stops(self) -> list[dict]:
-        """Newest first. "current": of the PLC that is connected now, stopped or not."""
+        """Newest first. "current": of the PLC that is connected now, stopped or not.
+
+        "deleted": only the stop the PLC is standing in, as the page still has to explain it.
+        """
         boot = self._run.boot if self._run else None
-        return [{**stop.item, "current": stop.item["boot"] == boot} for stop in reversed(self._stops.values())]
+        saved, deleted = self._keeper.items()
+        hidden = deleted - {self._standing()}
+        items = {**saved, **{key: stop.item for key, stop in self._stops.items()}}
+        stops = [{**item, "current": item["boot"] == boot, "saved": key in saved, "deleted": key in deleted}
+                 for key, item in items.items() if key not in hidden]
+        return sorted(stops, key=_age_order, reverse=True)
+
+    @property
+    def saved_revision(self) -> int:
+        """Changes with what is saved or deleted, and with archive_status()."""
+        return self._keeper.revision
+
+    def archive_status(self) -> dict:
+        return self._keeper.status()
+
+    def deleted(self) -> list[str]:
+        """The keys of the stops deleted since the tool was started."""
+        return sorted(self._keeper.items()[1])
 
     def clip(self, key: str, before_us: int, after_us: int) -> dict | None:
-        """The record around a stop. That of an earlier PLC has a fixed range."""
-        stop = self._stops.get(key)
-        if stop is None:
+        """The record around a stop. That of an earlier PLC, or one that is only saved, has a fixed range."""
+        if key in self._keeper.items()[1] and key != self._standing():
             return None
-        if stop.kept is not None:
-            return stop.kept
-        return self._clip_now(key, stop, before_us, after_us)
+        stop = self._stops.get(key)
+        if stop is None or stop.kept is not None:
+            return self._keeper.fuller(key, stop and stop.kept)
+        clip = self._clip_now(key, stop, before_us, after_us)
+        # The PLC may have dropped the changes around the stop since it was saved.
+        is_saved_range = (before_us, after_us) == (KEPT_BEFORE_US, KEPT_AFTER_US)
+        return self._keeper.fuller(key, clip) if is_saved_range else clip
+
+    def delete(self, key: str) -> bool:
+        """Until the tool ends, the stop is not listed or saved again. False if there is no such stop."""
+        if not any(stop["key"] == key and not stop["deleted"] for stop in self.stops()):
+            return False
+        self._keeper.delete(key)
+        return True
+
+    def delete_all(self) -> None:
+        self._keeper.delete_all(set(self._stops))
+
+    def close(self) -> None:
+        """No more lines will come. Saves what there is of the newest stops."""
+        for key in self._unfinished:
+            self._keeper.save(self._clip_to_save(key))
+        self._unfinished = {}
+        self._keeper.close()
+
+    def wait_saved(self, seconds: float) -> None:
+        """After close(), for this long at most: the disk may hang."""
+        self._keeper.wait(seconds)
 
     def recent(self, before_us: int) -> dict | None:
         """The record up to the newest scan, or None before there is a PLC."""
@@ -91,6 +139,37 @@ class Session:
     def _clip_now(self, key: str, stop: _Stop, before_us: int, after_us: int) -> dict:
         at = stop.line["mono_us"]
         return self._run.clip(key, stop.line, at - before_us, at + after_us)
+
+    def _clip_to_save(self, key: str) -> dict:
+        stop = self._stops[key]
+        return stop.kept or self._clip_now(key, stop, KEPT_BEFORE_US, KEPT_AFTER_US)
+
+    def _standing(self) -> str | None:
+        """The stop the PLC is in now. Its line can come before the state that shows it."""
+        if self._run is None:
+            return None
+        own = [stop for stop in self._stops.values() if stop.item["boot"] == self._run.boot]
+        if not own:
+            return None
+        newest = max(own, key=lambda stop: stop.line["serial"])
+        if self.state is not None and self.state["scan"] >= newest.line["scan"] \
+                and self.state["diag"].get("state") != "stopped":
+            return None
+        return newest.item["key"]
+
+    def _save_what_followed(self, now_us: int | None) -> None:
+        """Saves the stops again once the PLC has gone on for long enough, or has ended (None).
+
+        Then once more with the next line, as only that shows that no change is missing (see Timeline.prove).
+        """
+        for key, was_there in list(self._unfinished.items()):
+            is_there = now_us is not None and now_us >= self._stops[key].line["mono_us"] + KEPT_AFTER_US
+            if was_there:
+                del self._unfinished[key]
+            else:
+                self._unfinished[key] = is_there
+            if was_there or is_there or now_us is None:
+                self._keeper.save(self._clip_to_save(key))
 
     def _take(self, line: dict) -> None:
         if line.get("v") != 1:
@@ -110,10 +189,12 @@ class Session:
             _check_diag(line)
             self._run.timeline.add_state(line)
             self.state, self.state_received = line, time.monotonic()
+            self._save_what_followed(line["mono_us"])
         elif kind == "stop":
             self._take_stop(self._run, line)
         else:  # stalled: written where the state would be, so the events before it are complete
             self._run.timeline.prove()
+            self._save_what_followed(None)
 
     def _take_hello(self, line: dict) -> None:
         try:
@@ -134,24 +215,28 @@ class Session:
         for key, stop in self._stops.items():
             if stop.kept is None:
                 stop.kept = self._clip_now(key, stop, KEPT_BEFORE_US, KEPT_AFTER_US)
+        for key in self._unfinished:
+            self._keeper.save(self._clip_to_save(key))
+        self._unfinished = {}
         if any(stop.item["boot"] in boots for stop in self._stops.values()):
             self.revision += 1  # "current" changes
         self._run = run
         self.state = self.state_received = None
 
     def _take_stop(self, run: _Run, line: dict) -> None:
-        diag = _check_diag(line)
+        _check_diag(line)
         key = f"{run.boot}-{whole(line.get('serial'), 'serial')}"
-        wall_us = whole(line.get("wall_us"), "wall_us")
+        whole(line.get("wall_us"), "wall_us")
         if key in self._stops:
             return
         run.timeline.add_state(line)
-        self._stops[key] = _Stop({
-            "key": key, "wall_us": wall_us, "step": _step_name(run.hello["steps"], diag["step"]),
-            "causes": [_name(run.hello["causes"], cause, "text") for cause in diag["causes"]], "boot": run.boot,
-        }, line)
+        self._stops[key] = _Stop(_describe(run.hello, line), line)
         if len(self._stops) > MAX_STOPS:
-            del self._stops[next(iter(self._stops))]
+            oldest = next(iter(self._stops))
+            del self._stops[oldest]
+            self._unfinished.pop(oldest, None)
+        self._unfinished[key] = False
+        self._keeper.save(self._clip_to_save(key))
         self.revision += 1
 
 
@@ -177,6 +262,22 @@ def _check_diag(line: dict) -> dict:
     for cause in diag["causes"]:
         whole(cause, "cause")
     return diag
+
+
+def _describe(hello: dict, stop: dict) -> dict:
+    """What the history shows of a stop."""
+    diag = stop["diag"]
+    return {
+        "key": f"{hello['boot']}-{stop['serial']}", "wall_us": stop["wall_us"],
+        "step": _step_name(hello["steps"], diag["step"]),
+        "causes": [_name(hello["causes"], cause, "text") for cause in diag["causes"]], "boot": hello["boot"],
+    }
+
+
+def _age_order(stop: dict) -> tuple:
+    """Those of the connected PLC are the newest, whatever its clock says: its last stop has to be the first."""
+    serial = int(stop["key"].rpartition("-")[2])
+    return (stop["current"], serial if stop["current"] else stop["wall_us"], stop["boot"], serial)
 
 
 def _step_name(steps: list, number: int) -> str:

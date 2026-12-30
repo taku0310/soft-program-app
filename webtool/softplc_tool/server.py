@@ -11,6 +11,7 @@ from pathlib import Path
 
 from aiohttp import WSCloseCode, web
 
+from .archive import KEY
 from .equipment import Equipment, EquipmentError
 from .session import Session
 from .signals import load_signals, mismatch
@@ -46,7 +47,9 @@ def make_app(equipment: Equipment, session: Session, port: int) -> web.Applicati
     app.router.add_static("/static/", STATIC)
     app.router.add_get("/api/machine", _machine)
     app.router.add_get("/api/stops", _stops)
-    app.router.add_get("/api/clips/{key:[0-9a-f]{16}-[0-9]{1,20}}", _clip)
+    app.router.add_post(f"/api/stops/{{key:{KEY}}}/delete", _delete_stop)
+    app.router.add_post("/api/stops/delete-all", _delete_all_stops)
+    app.router.add_get(f"/api/clips/{{key:{KEY}}}", _clip)
     app.router.add_get("/api/recent", _recent)
     app.router.add_get("/ws", _ws)
     return app
@@ -112,7 +115,21 @@ def _signals(path: Path | None, hello: dict | None) -> tuple[list[dict], str | N
 
 async def _stops(request: web.Request) -> web.Response:
     session = request.app[_SESSION]
-    return web.json_response({"revision": session.revision, "items": session.stops()})
+    return web.json_response({
+        "revision": session.revision, "items": session.stops(), "deleted": session.deleted(),
+        "archive": session.archive_status(),
+    })
+
+
+async def _delete_stop(request: web.Request) -> web.Response:
+    if not request.app[_SESSION].delete(request.match_info["key"]):
+        raise web.HTTPNotFound(text="no such stop")
+    return web.Response(status=204)
+
+
+async def _delete_all_stops(request: web.Request) -> web.Response:
+    request.app[_SESSION].delete_all()
+    return web.Response(status=204)
 
 
 async def _clip(request: web.Request) -> web.Response:
@@ -188,7 +205,7 @@ async def _send_views(ws: web.WebSocketResponse, transport: asyncio.Transport, s
     sent = None
     while not ws.closed:
         # Without the age, which changes all the time. The session replaces these and never changes them.
-        content = (session.connection, _boot(session.hello), session.revision, session.state)
+        content = (session.connection, _boot(session.hello), session.revision, session.saved_revision, session.state)
         if content == sent:
             await asyncio.sleep(LOOK_SECONDS)
             continue
@@ -208,7 +225,7 @@ def _view(session: Session) -> str:
     received = session.state_received
     return json.dumps({
         "type": "view", "connection": asdict(session.connection), "boot": _boot(session.hello),
-        "stops": session.revision,
+        "stops": session.revision, "saved": session.saved_revision,
         "age_ms": None if received is None else int((time.monotonic() - received) * 1000),
         "state": session.state,
     })

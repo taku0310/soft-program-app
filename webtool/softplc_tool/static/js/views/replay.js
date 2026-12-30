@@ -198,9 +198,9 @@ function drawTrack(track, item, clip, view) {
   if (last && last.clip === clip && last.width === view.width && last.mayGrow === view.mayGrow) return;
   drawn.set(track, { clip, width: view.width, mayGrow: view.mayGrow });
   const blocks = packRuns(item.runs(), view).filter((block) => block.value !== false);
-  // Up to the stop, the end of the record may still come.
+  // The end of the record may still come. A hole before the end stays one.
   const end = blocks.at(-1);
-  if (view.mayGrow && end?.kind === "none") end.kind = "reading";
+  if (view.mayGrow && end?.kind === "none" && end.to === view.width) end.kind = "reading";
   track.replaceChildren(...blocks.map((block) => makeBlock(block, item, clip)));
 }
 

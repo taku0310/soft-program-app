@@ -75,7 +75,8 @@ def ranges(clip: dict) -> list[tuple[int, int]]:
 def test_stops_and_clip():
     session = fed(*RUN)
     assert session.stops() == [
-        {"key": KEY, "wall_us": 7_002_000, "step": "移動", "causes": ["時間切れ"], "boot": A, "current": True}]
+        {"key": KEY, "wall_us": 7_002_000, "step": "移動", "causes": ["時間切れ"], "boot": A, "current": True,
+         "saved": False, "deleted": False}]
     clip = session.clip(KEY, 10_000_000, 5_000_000)
     assert list(clip) == ["v", "key", "hello", "stop", "segments"]
     assert (clip["v"], clip["key"], clip["stop"]) == (1, KEY, stop(1, 2000, "0300"))

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from .archive import Archive, archive_folder
 from .docker import Compose
 from .equipment import Equipment, EquipmentError, load_equipment
 from .server import make_app
@@ -28,6 +29,8 @@ ADDRESS = "127.0.0.1"
 # then come the goodbye to the pages (server.CLOSE_SECONDS) and what is left for requests.
 STOP_SECONDS = 0.8
 REQUEST_SECONDS = 0.3
+# From being told to end until what is not saved yet is given up. A disk that hangs must not keep the tool.
+SAVE_SECONDS = 1.7
 
 _log = logging.getLogger(__name__)
 
@@ -64,7 +67,9 @@ def main(argv: list[str] | None = None) -> int:
 
 async def serve(equipment: Equipment, port: int) -> int:
     """Serves until one of STOP_SIGNALS. Returns the exit code."""
-    session = Session()
+    session = Session(Archive(archive_folder(equipment.id)))
+    loop = asyncio.get_running_loop()
+    give_up_at = loop.time()  # nothing to wait for unless the PLC was watched
     runner = web.AppRunner(make_app(equipment, session, port), access_log=None, shutdown_timeout=REQUEST_SECONDS)
     await runner.setup()
     try:
@@ -76,9 +81,13 @@ async def serve(equipment: Equipment, port: int) -> int:
             return 1
         print(f"http://{ADDRESS}:{port}/", flush=True)
         watcher = Watcher(Compose(equipment.compose_dir, equipment.service), session.feed, session.set_connection)
-        return await _watch_until_told_to_stop(watcher)
+        code, told_at = await _watch_until_told_to_stop(watcher)
+        give_up_at = told_at + SAVE_SECONDS
+        return code
     finally:
+        session.close()
         await runner.cleanup()
+        session.wait_saved(max(give_up_at - loop.time(), 0))
 
 
 def _cannot_listen(port: int, error: OSError) -> str:
@@ -86,8 +95,11 @@ def _cannot_listen(port: int, error: OSError) -> str:
     return f"ポート {port} {reason}。--port で別の番号を指定してください。"
 
 
-async def _watch_until_told_to_stop(watcher: Watcher) -> int:
-    """`docker` has a process group of its own, so Ctrl+C does not reach it: the Watcher has to end it."""
+async def _watch_until_told_to_stop(watcher: Watcher) -> tuple[int, float]:
+    """Returns the exit code, and when the end began.
+
+    `docker` has a process group of its own, so Ctrl+C does not reach it: the Watcher has to end it.
+    """
     loop = asyncio.get_running_loop()
     told = asyncio.Event()
     # What was ignored at the start stays ignored: with nohup the tool outlives its terminal.
@@ -99,12 +111,13 @@ async def _watch_until_told_to_stop(watcher: Watcher) -> int:
     stopping = asyncio.create_task(told.wait())
     try:
         await asyncio.wait([watching, stopping], return_when=asyncio.FIRST_COMPLETED)
+        told_at = loop.time()
         if not watching.done():
-            return 0
+            return 0, told_at
         # Without it the pages would go on showing what is old.
         _log.error("the watcher of softplc-watch ended", exc_info=watching.exception())
         print("PLCの記録を読み続けられなくなったため、終了します。上の記録を確かめてください。", file=sys.stderr)
-        return 1
+        return 1, told_at
     finally:
         stopping.cancel()
         await _end(watching)

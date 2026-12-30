@@ -555,6 +555,219 @@ def test_keyboard(tool, page):
     expect(page.locator("#which")).to_have_text("過去の停止")
 
 
+# --- the saved stops ---
+
+
+def files(home) -> list[str]:
+    return sorted(path.name for path in home.glob("*/stops/*.json"))
+
+
+def two_stops(tool) -> None:
+    """The PLC goes on after both."""
+    tool.plc.begin()
+    tool.plc.stop(41)
+    tool.plc.set(diag=RUNNING)
+    tool.plc.stop(100, diag={**STOPPED, "step": 1})
+    tool.plc.set(diag=RUNNING)
+
+
+def test_history_buttons(tool, page, tool_home):
+    two_stops(tool)
+    show(tool, page)
+    lines = page.locator("#history tbody tr")
+    question = page.locator("#delete-question")
+    cancel = question.get_by_role("button", name="キャンセル")
+    yes = question.get_by_role("button", name="消す", exact=True)
+    expect(lines).to_have_count(2)
+    expect(lines.get_by_text("保存済み")).to_have_count(2)
+    names = [f"00000000000000a1-{serial}.json" for serial in (1, 2)]
+    assert files(tool_home) == names
+
+    # Not one press deletes anything, and the row is not opened.
+    lines.nth(1).get_by_role("button", name="この停止の記録を消す").click()
+    expect(question).to_contain_text("13:42:07.310 の停止（確認待ち）")
+    expect(question).to_contain_text("PLCにまだ残っている停止は、次にツールを開いたときに、また保存されて履歴に出ます")
+    expect(cancel).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(question).to_be_hidden()
+    page.locator("#delete-all").click()
+    expect(question).to_contain_text("2件すべて消します")
+    expect(cancel).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(question).to_be_hidden()
+    page.wait_for_timeout(300)
+    expect(lines).to_have_count(2)
+    expect(page.locator("#monitor")).to_be_visible()
+    assert files(tool_home) == names
+
+    # With the keyboard only.
+    lines.nth(1).get_by_role("button", name="この停止の記録を消す").focus()
+    page.keyboard.press("Enter")
+    expect(cancel).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    expect(yes).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(lines).to_have_count(1)
+    expect(lines).to_contain_text("準備")
+    expect(lines.get_by_role("button", name="この停止の記録を消す")).to_be_focused()
+    expect(question).to_be_hidden()
+
+    page.locator("#delete-all").click()
+    yes.click()
+    expect(lines).to_have_count(0)
+    expect(page.locator("#history-body")).to_contain_text("停止の記録はまだありません")
+    expect(page.locator("#delete-all")).to_be_disabled()
+    for _ in range(50):
+        if not files(tool_home):
+            break
+        page.wait_for_timeout(50)
+    assert files(tool_home) == []
+
+
+def delete(page, at: int = 0) -> None:
+    page.locator("#history tbody tr").nth(at).get_by_role("button", name="この停止の記録を消す").click()
+    page.locator("#delete-question").get_by_role("button", name="消す", exact=True).click()
+
+
+def test_deleting_the_stop_that_is_open(tool, page):
+    two_stops(tool)
+    show(tool, page)
+    # As a stop of the past.
+    open_stop(page, 1)
+    expect(page.locator("#which")).to_have_text("過去の停止")
+    delete(page, 1)
+    expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
+    expect(page.locator("#which")).to_have_text("今の状態")
+    # In the replay.
+    page.locator("#history tbody tr").click()
+    expect(page.locator("#replay")).to_be_visible()
+    delete(page)
+    expect(page.locator("#monitor")).to_be_visible()
+    expect(page.locator("#which")).to_have_text("今の状態")
+
+
+def test_deleting_in_another_window(tool, page):
+    two_stops(tool)
+    show(tool, page)
+    other = page.context.new_page()
+    other.goto(tool.url)
+    page.locator("#history tbody tr").nth(1).click()
+    expect(page.locator("#replay")).to_be_visible()
+    delete(other, 0)
+    expect(page.locator("#history tbody tr")).to_have_count(1)
+    expect(page.locator("#replay")).to_be_visible()  # this one is still there
+    delete(other, 0)
+    expect(page.locator("#monitor")).to_be_visible()
+    expect(page.locator("#which")).to_have_text("今の状態")
+
+
+def test_deleting_the_stop_of_now(tool, page):
+    """It leaves the history, and the page still says why the PLC stands."""
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page)
+    expect(page.locator("#history tbody tr")).to_contain_text("保存済み")
+    page.locator("#history tbody tr").click()
+    expect(page.locator("#replay")).to_be_visible()
+    delete(page)
+    expect(page.locator("#history tbody tr")).to_have_count(0)
+    expect(page.locator("#monitor")).to_be_visible()
+    expect(page.locator("#which")).to_have_text("今の停止")
+    expect(page.locator("#causes li")).to_have_text(["時間切れ"])
+    expect(page.locator("#conditions tr[data-unmet]")).to_contain_text("未成立")
+    page.reload()
+    expect(page.locator("#conditions tr[data-unmet]")).to_contain_text("未成立")
+    expect(page.locator("#history tbody tr")).to_have_count(0)
+
+
+def test_deleting_without_the_tool(tool, page):
+    two_stops(tool)
+    show(tool, page)
+    expect(page.locator("#history tbody tr")).to_have_count(2)
+    page.route("**/api/stops/**", lambda route: route.abort())
+    delete(page)
+    question = page.locator("#delete-question")
+    expect(question.get_by_role("alert")).to_contain_text("消せませんでした")
+    expect(page.locator("#history tbody tr")).to_have_count(2)
+    page.unroute("**/api/stops/**")
+    question.get_by_role("button", name="消す", exact=True).click()
+    expect(page.locator("#history tbody tr")).to_have_count(1)
+    expect(question).to_be_hidden()
+
+
+def test_stop_of_an_earlier_day_is_opened(tool, page):
+    """The tool was closed and the PLC started again since."""
+    tool.plc.begin()
+    tool.plc.stop(41, i=b"\x01\x00\x00")
+    tool.plc.tick(600)
+    tool.start()
+    page.goto(tool.url)
+    expect(page.locator("#history tbody tr")).to_contain_text("保存済み")
+    tool.stop()
+    tool.plc.begin(hello(boot="00000000000000b2", steps=[{"id": 2, "name": "別の工程", "limit_us": 0}]))
+    show(tool, page)
+    expect(page.locator("#title")).to_have_text("運転中：工程「別の工程」")
+    row = page.locator("#history tbody tr")
+    expect(row).to_contain_text("確認待ち")
+    expect(row).to_contain_text("保存済み")
+    row.click()
+    expect(page.locator("#moment")).to_have_text("止まった瞬間")
+    expect(watched(page, "%IX1.0")).to_have_text("OFF")
+    page.locator("#scan-back").click()
+    expect(watched(page, "%IX1.0")).to_have_text("ON")
+    expect(page.locator("#new-stop")).to_be_hidden()
+    show_monitor(page)
+    expect(page.locator("#which")).to_have_text("過去の停止")
+    expect(page.locator("#conditions tr[data-unmet]")).to_contain_text("確認")
+
+
+def test_files_that_cannot_be_used(tool, page, tool_home):
+    """A folder that is a file, and then a damaged file: the history says so, and the Monitor view goes on."""
+    tool.plc.begin()
+    show(tool, page)
+    expect(page.locator("#history-body")).to_contain_text("停止の記録はまだありません")
+    expect(page.locator("#history-body .notice")).to_be_hidden()
+    tool_home.write_text("no folder")
+    tool.plc.stop(41)
+    expect(page.locator("#archive-problem")).to_contain_text("停止の記録を保存できません")
+    expect(page.locator("#which")).to_have_text("今の停止")
+    expect(page.locator("#history tbody tr")).to_have_count(1)
+    expect(page.locator("#history tbody tr")).not_to_contain_text("保存済み")
+    tool_home.unlink()
+    tool.plc.set(diag=RUNNING)
+    tool.plc.stop()
+    expect(page.locator("#history tbody tr", has_text="保存済み")).to_have_count(2)
+    expect(page.locator("#archive-problem")).to_be_hidden()
+    tool.stop()
+    [folder] = tool_home.glob("*/stops")
+    (folder / "00000000000000c3-1.json").write_text("{")
+    tool.start()
+    expect(page.locator("#archive-damaged")).to_have_text(f"壊れていて読めない停止の記録が 1件あります（{folder}）")
+
+
+def test_saving_does_not_disturb_the_stop_of_now(tool, page):
+    """The page asks for the history again when a stop was saved. What it shows of the stop must stay meanwhile."""
+    tool.plc.begin()
+    show(tool, page)
+    expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
+    page.evaluate("""() => {
+      window.seen = [];
+      const look = () => {
+        const text = document.getElementById("wait").hidden ? "" : document.getElementById("wait").textContent;
+        const shown = !document.getElementById("conditions").hidden;
+        const last = window.seen.at(-1);
+        if (!last || last[0] !== shown || last[1] !== text) window.seen.push([shown, text]);
+        requestAnimationFrame(look);
+      };
+      look();
+    }""")
+    tool.plc.stop(100)
+    expect(page.locator("#history tbody tr")).to_contain_text("保存済み")
+    page.wait_for_timeout(500)
+    shown = [each[0] for each in page.evaluate("window.seen")]
+    assert shown == [False] * shown.index(True) + [True]
+
+
 def test_typing_is_not_disturbed(tool, page):
     """Views arrive all the time: they must not take the focus, the text or the place in a list."""
     tool.plc.begin()

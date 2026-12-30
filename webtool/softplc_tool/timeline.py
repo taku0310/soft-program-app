@@ -286,7 +286,7 @@ class Timeline:
             self._segments.pop()
             return
         low, high = self._around(segment, end, 0, bisect_right)
-        segment.end_at((end, _time_of(low, high, end)))
+        segment.end_at((end, time_of(low, high, end)))
 
     def _around(self, segment: _Segment, value: int, axis: int, find: Callable) -> tuple[_Point, _Point]:
         """The scans with a known time on both sides of a scan (axis 0) or a time (axis 1) inside the segment."""
@@ -351,8 +351,8 @@ def _at_time(low: _Point, high: _Point, us: int, up: bool) -> _Point:
         return high if up else low
     ahead = (us - low[1]) * scans
     scan = low[0] + (-(-ahead // span) if up else ahead // span)
-    return scan, _time_of(low, high, scan)
+    return scan, time_of(low, high, scan)
 
 
-def _time_of(low: _Point, high: _Point, scan: int) -> int:
+def time_of(low: _Point, high: _Point, scan: int) -> int:
     return low[1] + (scan - low[0]) * (high[1] - low[1]) // max(high[0] - low[0], 1)

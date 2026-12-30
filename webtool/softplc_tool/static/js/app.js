@@ -81,7 +81,8 @@ class Store {
   state = null;     // the newest state line
   image = null;     // its bytes: {i, q}
   machine = null;   // /api/machine
-  stops = [];       // the items of /api/stops
+  stops = [];       // the items of /api/stops, also the stop of now if it was deleted
+  archive = null;   // {folder, problem, damaged, loading}: how it is with the files
   chosen = null;    // the key of the stop someone opened, or null for what is now
   recording = null; // what the Replay view looks at; it stays while the Monitor view shows the same stop
   #following = false;  // the chosen stop was seen as that of now, so the Monitor view goes on when the PLC does
@@ -90,17 +91,14 @@ class Store {
   #connected = false;
   #revision = null;       // of the history, as the newest view says
   #stopsRevision = null;  // that of `stops`
+  #savedRevision = null;  // of what is saved, as the newest view says
   #machineBoot;           // the boot the machine was last asked for
   #newest = null;         // {boot, scan} of the newest scan so far, and when it arrived by both clocks
   #askMachine = new Question("/api/machine", (answer) => {
     this.machine = answer;
     this.changed();
   }, () => this.#connected);
-  #askStops = new Question("/api/stops", (answer) => {
-    this.stops = answer.items;
-    this.#stopsRevision = answer.revision;
-    this.changed();
-  }, () => this.#connected);
+  #askStops = new Question("/api/stops", (answer) => this.#takeStops(answer), () => this.#connected);
 
   constructor(draw) {
     this.draw = draw;
@@ -130,9 +128,36 @@ class Store {
       this.#stopsRevision = null;
       for (const [key, { status }] of this.#records) if (status === "missing") this.#records.delete(key);
     }
-    if (reconnected || this.#revision !== view.stops) this.#askStops.ask();
+    if (reconnected || this.#revision !== view.stops || this.#savedRevision !== view.saved) this.#askStops.ask();
     this.#revision = view.stops;
+    this.#savedRevision = view.saved;
     this.changed();
+  }
+
+  #takeStops({ items, revision, deleted, archive }) {
+    this.stops = items;
+    this.archive = archive;
+    this.#stopsRevision = revision;
+    // One that was not there may have been read from its file since.
+    for (const { key } of items) if (this.#records.get(key)?.status === "missing") this.#records.delete(key);
+    // Also if it was deleted in another window.
+    const isOpen = deleted.includes(this.chosen) || (this.view === "replay" && deleted.includes(this.recording.key));
+    if (isOpen) this.backToNow();
+    this.changed();
+  }
+
+  /** The stops of the history. */
+  get listed() {
+    return this.stops.filter((item) => !item.deleted);
+  }
+
+  /** Deletes a stop, or all for null. Throws if the tool did not do it. */
+  async deleteStops(key) {
+    const path = key === null ? "/api/stops/delete-all" : `/api/stops/${key}/delete`;
+    const answer = await fetch(path, { method: "POST", signal: AbortSignal.timeout(ANSWER_MS) });
+    // 404: it is gone already.
+    if (!answer.ok && answer.status !== 404) throw new Error(`${path}: ${answer.status}`);
+    await this.#askStops.ask();
   }
 
   disconnected() {
@@ -238,15 +263,16 @@ class Store {
     });
   }
 
-  /** null before the first answer. */
+  /** null before all are there. */
   #stopKeys() {
-    return this.#stopsRevision === null ? null : new Set(this.stops.map((item) => item.key));
+    if (this.#stopsRevision === null || this.archive.loading) return null;
+    return new Set(this.stops.map((item) => item.key));
   }
 
   /** Whether the PLC has stopped again since the recording was opened. */
   get hasNewStop() {
     this.#known ??= this.#stopKeys();
-    const [newest] = this.stops;
+    const [newest] = this.listed;
     return newest !== undefined && this.#known !== null && !this.#known.has(newest.key);
   }
 

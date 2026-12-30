@@ -720,6 +720,18 @@ def test_bands(tool, page):
     assert abs(line) <= 2 and abs(thumb) <= 2
 
 
+def test_hole_before_off_is_not_still_being_read(tool, page):
+    """OFF is not drawn, so the hole is the last block, but nothing will come to fill it."""
+    tool.plc.begin()
+    tool.plc.tick(20)
+    tool.plc.lose(39, i=AFTER)
+    tool.plc.set(q=b"\x01\x80")  # at 60
+    tool.plc.stop(80)
+    show(tool, page, run=False)
+    open_stop(page)
+    assert [block[:2] for block in blocks(page, "%IX1.0")] == [["on", ""], ["none", "記録なし"]]
+
+
 def test_chosen_signals_have_a_track(tool, page):
     tool.plc.begin()
     tool.plc.stop(41)
