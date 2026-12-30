@@ -8,6 +8,8 @@ const HEALTH = ["未接続", "接続中", "切断"];
 
 export const UNKNOWN = "不明";
 export const NO_RECORD = "記録なし";
+// Not in the record yet, but it may still come.
+export const READING = "読込中";
 export const NO_STEP = "工程なし";
 
 /** "%IX1.3" or "%QB0" as {area, byte, bit}, with bit null for a byte. null if it is neither. */
@@ -133,7 +135,7 @@ export function formatAge(ms) {
 // --- a clip: what /api/clips and /api/recent answer ---
 
 // The numbers of "state" events, by the names of state and stop lines.
-const STATE_NUMBERS = { none: 0, wait_link: 1, running: 2, stopped: 3 };
+export const STATE_NUMBERS = { none: 0, wait_link: 1, running: 2, stopped: 3 };
 
 const indexes = new WeakMap();
 
@@ -269,13 +271,38 @@ export function changeFrom(clip, scan, direction, limit) {
   return stop !== null && (there - stop) * direction > 0 ? stop : there;
 }
 
-/** When the step at the scan began: {us, known}. If that is not recorded, us is the oldest it was seen. */
-export function stepBegan(clip, scan) {
+/** How long the step at the scan has been going on: {us, exact, atLeast}, or null if the record does not tell.
+ *
+ * After a stop it is the time up to the stop. atLeast: the step began before the record did.
+ */
+export function timeInStep(clip, scan) {
+  const { stop } = clip;
+  if (stop?.scan === scan) return timeOfStop(stop);
   const segment = segmentAt(clip, scan);
   if (!segment) return null;
-  const change = segment.changes.get("step/0");
-  const count = change ? countUpTo(change.scans, scan) : 0;
-  return count ? { us: change.us[count - 1], known: true } : { us: segment.fromUs, known: false };
+  const states = segment.changes.get("state/0") ?? { scans: [], values: [] };
+  let count = countUpTo(states.scans, scan);
+  let end = scan;
+  if ((count ? states.values[count - 1] : segment.base.state) === STATE_NUMBERS.stopped) {
+    if (!count) return null;  // which stop that was is not recorded
+    end = states.scans[count - 1];
+    if (stop?.scan === end) return timeOfStop(stop);
+    count = countUpTo(states.scans, end);
+  }
+  const steps = segment.changes.get("step/0");
+  const begun = steps ? countUpTo(steps.scans, end) : 0;
+  const since = begun ? steps.scans[begun - 1] : -1;
+  // When the program goes on in the same step, only it knows from when the time counts again.
+  for (let at = count - 1; at >= 0 && states.scans[at] > since; at--) {
+    if (states.values[at] !== STATE_NUMBERS.stopped) return null;
+  }
+  const { us, exact } = timeOfScan(clip, end);
+  if (!begun) return { us: us - segment.fromUs, exact: false, atLeast: true };
+  return { us: us - steps.us[begun - 1], exact, atLeast: false };
+}
+
+function timeOfStop(stop) {
+  return { us: stop.diag.in_step_us, exact: true, atLeast: false };
 }
 
 /** The bits or the byte at an address over the whole clip, as in runsOf(). */
@@ -331,38 +358,43 @@ function* inOrder([first, second]) {
 
 /** The runs as blocks of whole pixels that do not overlap, so at most one per pixel: [{from, to, value, kind}].
  *
- * kind is "none" for no record, "value", or "many" where changes are too close together to show each.
+ * kind is "none" for no record, "value", or "many" for a pixel with more in it than can be shown. Each block is
+ * where it belongs to within one pixel, however many changes come before it.
  */
 export function packRuns(runs, { startUs, endUs, width }) {
-  const scale = width / (endUs - startUs);
-  const pixel = (us) => Math.min(Math.round((us - startUs) * scale), width);
   if (endUs === startUs) {
     // A record of one scan.
     const value = runs.at(-1)?.value ?? null;
     return [{ from: 0, to: width, value, kind: value === null ? "none" : "value" }];
   }
+  const scale = width / (endUs - startUs);
   const blocks = [];
-  const add = (from, to, value, kind) => {
-    const last = blocks.at(-1);
-    if (last && last.to === from && last.kind === kind && kind !== "value") last.to = to;
-    else blocks.push({ from, to, value, kind });
-  };
   for (const { from, to, value } of withHoles(runs, startUs, endUs)) {
-    const free = blocks.at(-1)?.to ?? 0;
-    const start = Math.max(pixel(from), free);
-    if (pixel(to) > start) {
-      add(start, pixel(to), value, value === null ? "none" : "value");
-      continue;
-    }
-    if (start >= width) {
-      // What begins with the last scan still has to be seen.
-      const last = blocks.at(-1);
-      if (last.to - last.from < 2) continue;
-      last.to = width - 1;
-    }
-    add(Math.min(start, width - 1), Math.min(start, width - 1) + 1, null, value === null ? "none" : "many");
+    const [left, right] = [(from - startUs) * scale, (to - startUs) * scale];
+    const start = Math.max(Math.round(left), blocks.at(-1)?.to ?? 0);
+    const end = Math.min(Math.round(right), width);
+    if (end > start) addBlock(blocks, start, end, value, value === null ? "none" : "value");
+    else markPixel(blocks, Math.min(Math.floor(left), width - 1), value === null ? "none" : "many");
   }
   return blocks;
+}
+
+function addBlock(blocks, from, to, value, kind) {
+  const last = blocks.at(-1);
+  if (last && last.to === from && last.kind === kind && kind !== "value") last.to = to;
+  else blocks.push({ from, to, value, kind });
+}
+
+/** Marks the pixel something too narrow is in: the next free one, or the last that is drawn. */
+function markPixel(blocks, pixel, kind) {
+  const last = blocks.at(-1);
+  if (last && last.to > pixel) {
+    // What is not recorded must never be covered.
+    if (last.kind === kind || last.kind === "none") return;
+    last.to -= 1;
+    if (last.to === last.from) blocks.pop();
+  }
+  addBlock(blocks, pixel, pixel + 1, null, kind);
 }
 
 /** The runs, with what is not recorded before the first and after the last. */

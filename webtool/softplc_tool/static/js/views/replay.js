@@ -3,13 +3,13 @@
 
 import { drawList, el, setAttribute, setNote, setText } from "../dom.js";
 import {
-  NO_RECORD, formatSeconds, formatValue, limitOf, matchConditions, packRuns, runsOfAddress,
-  runsOfStep, stepBegan, stepName, timeOfScan,
+  NO_RECORD, READING, STATE_NUMBERS, UNKNOWN, formatSeconds, formatValue, limitOf, matchConditions, packRuns,
+  runsOfAddress, runsOfStep, stepName, timeInStep, timeOfScan,
 } from "../model.js";
 import { chosenSignals } from "../panels/watchlist.js";
 import { drawConditionsOfStop, makeConditionsOfStop } from "./monitor.js";
 
-const RUNNING = 2;
+const LOADING = "記録を読み込んでいます";
 const STATE_TEXTS = ["停止診断なし", "接続待ち", "運転中", "異常で停止"];
 // In the band of the step, where there is less room.
 const BAND_TEXTS = ["診断なし", "接続待ち", "", "停止中"];
@@ -28,7 +28,7 @@ export const replay = {
     const { recording } = store;
     const ready = recording.clip !== null;
     setNote(parts.newStop, store.hasNewStop ? "新しい停止があります" : null);
-    setNote(parts.problem, recording.problem ?? (ready ? null : "記録を読み込んでいます"));
+    setNote(parts.problem, recording.problem ?? (ready ? null : LOADING));
     for (const part of [parts.moment, parts.steps, parts.record]) part.hidden = !ready;
     if (!ready) return;
     drawMoment(recording);
@@ -51,9 +51,10 @@ function button(id, label, act) {
 }
 
 function makeParts(store) {
-  const recording = () => store.recording;
-  const bar = makeBar(store, recording);
-  const record = makeRecord(recording);
+  // Until the next drawing, the page still has the buttons of the record before.
+  const withRecord = (act) => () => { if (store.recording.clip) act(store.recording); };
+  const bar = makeBar(store, withRecord);
+  const record = makeRecord(withRecord);
   const situation = makeSituation();
   const head = el("div", { className: "replay-head" }, bar.root, bar.steps, bar.newStop, bar.problem);
   // The right side is for what comes to stand beside the program.
@@ -61,19 +62,21 @@ function makeParts(store) {
   return { ...bar, ...record, ...situation, record: record.root, root: el("div", { id: "replay" }, head, record.root) };
 }
 
-function makeBar(store, recording) {
+function makeBar(store, withRecord) {
   const [label, time, number] = [el("b", { id: "moment" }), el("span", { id: "moment-time" }),
     el("span", { id: "moment-scan", className: "sub" })];
   const moment = el("span", { className: "moment" }, label, time, number);
-  const toStop = button("to-stop", "止まった瞬間へ", () => recording().goTo(recording().clip.stop.scan));
-  const by = (id, text, delta) => button(id, text, () => recording().goTo(recording().scan + delta));
-  const change = (id, text, direction) => button(id, text, () => {
-    const scan = recording().change(direction);
-    if (scan !== null) recording().goTo(scan);
-  });
+  const toStop = button("to-stop", "止まった瞬間へ", withRecord((recording) => {
+    if (recording.clip.stop) recording.goTo(recording.anchor);
+  }));
+  const by = (id, text, delta) => button(id, text, withRecord((recording) => recording.goTo(recording.scan + delta)));
+  const change = (id, text, direction) => button(id, text, withRecord((recording) => {
+    const scan = recording.change(direction);
+    if (scan !== null) recording.goTo(scan);
+  }));
   const [scanBack, scanForward] = [by("scan-back", "◀ 1スキャン", -1), by("scan-forward", "1スキャン ▶", 1)];
   const [changeBack, changeForward] = [change("change-back", "◀ 前の変化", -1), change("change-forward", "次の変化 ▶", 1)];
-  const widen = button("widen", "範囲を広げる", () => recording().widen());
+  const widen = button("widen", "範囲を広げる", withRecord((recording) => recording.widen()));
   const steps = el("div", { className: "bar" }, toStop, scanBack, scanForward, changeBack, changeForward, widen);
   const root = el("div", { className: "bar now" }, el("span", { id: "replaying" }, "リプレイ中"), moment,
     button("back-to-now", "今の値に戻る", () => store.backToNow()));
@@ -83,16 +86,16 @@ function makeBar(store, recording) {
     newStop, problem };
 }
 
-function makeRecord(recording) {
+function makeRecord(withRecord) {
   const slider = el("input", { type: "range", id: "slider", step: "1", "aria-label": "見る時点" });
-  slider.addEventListener("input", () => recording().goTo(Number(slider.value)));
+  slider.addEventListener("input", withRecord((recording) => recording.goTo(Number(slider.value))));
   const [cursor, stopLine] = [el("div", { id: "cursor" }), el("div", { id: "stop-line" })];
   const rows = el("div", { id: "track-rows" });
   const place = el("div", { id: "track-place" }, stopLine, cursor);
   const all = el("div", { className: "all-tracks" }, el("div", { className: "slide" }, slider), rows, place);
   const tracks = el("div", { id: "tracks" }, all);
   const [start, noOlder, end] = ["range-start", "no-older", "range-end"].map((id) => el("span", { id }));
-  const ends = el("div", { className: "ends sub" }, start, noOlder, end);
+  const ends = el("div", { className: "ends sub" }, noOlder, start, end);
   const key = el("p", { className: "key sub" }, el("i", { "data-kind": "none" }), "記録なし",
     el("i", { "data-kind": "many" }), "細かい変化をまとめた所");
   const root = el("div", { className: "in" }, tracks, ends, key);
@@ -101,18 +104,20 @@ function makeRecord(recording) {
 
 function makeSituation() {
   const facts = [["step", "工程"], ["step-state", "状態"], ["step-time", "工程に入ってから"], ["step-limit", "制限時間"]]
-    .map(([id, name]) => [el("th", {}, name), el("td", { id })]);
+    .map(([id, name]) => [el("th", { id: `${id}-label` }, name), el("td", { id })]);
   const [step, state, inStep, limit] = facts.map(([, value]) => value);
+  const inStepLabel = facts[2][0];
   const table = el("table", { className: "facts" }, el("thead", {}, el("tr", {}, ...facts.map(([name]) => name))),
     el("tbody", {}, el("tr", {}, step, state, inStep, limit)));
   const noRecord = el("p", { id: "no-record", className: "hole", hidden: true },
     "この時点は記録なしです。変化の記録が失われているため、値はわかりません");
   const onlyStop = el("p", { id: "only-stop", className: "hole", hidden: true },
     "止まった瞬間の値は、停止の記録のものです。この時点の変化は記録なしです");
+  const reading = el("p", { id: "still-reading", className: "hole", hidden: true }, LOADING);
   const conditions = makeConditionsOfStop("replay-conditions");
   const noConditions = el("p", { id: "no-conditions", className: "sub", hidden: true });
-  const root = el("div", { className: "pane-left" }, noRecord, onlyStop, table, el("h2", {}, "条件"), conditions, noConditions);
-  return { root, step, state, inStep, limit, noRecord, onlyStop, conditions, noConditions };
+  const root = el("div", { className: "pane-left" }, noRecord, onlyStop, reading, table, el("h2", {}, "条件"), conditions, noConditions);
+  return { root, step, state, inStep, inStepLabel, limit, noRecord, onlyStop, reading, conditions, noConditions };
 }
 
 // --- the moment and the buttons ---
@@ -144,7 +149,7 @@ function drawTracks(store, recording) {
   const items = [step, ...signals];
   drawList(parts.rows, items, (item) => item.key, makeTrack, () => {});
   const view = { startUs: timeOfScan(clip, range.from).us, endUs: timeOfScan(clip, range.to).us,
-    width: parts.place.clientWidth };
+    width: parts.place.clientWidth, mayGrow: recording.mayGrow };
   for (const [at, item] of items.entries()) drawTrack(parts.rows.children[at].lastElementChild, item, clip, view);
 
   setSlider(range, scan, recording.moment);
@@ -190,9 +195,12 @@ function makeTrack(item) {
 /** Makes the blocks again only if the record or the width is another one: a step moves nothing but the line. */
 function drawTrack(track, item, clip, view) {
   const last = drawn.get(track);
-  if (last && last.clip === clip && last.width === view.width) return;
-  drawn.set(track, { clip, width: view.width });
+  if (last && last.clip === clip && last.width === view.width && last.mayGrow === view.mayGrow) return;
+  drawn.set(track, { clip, width: view.width, mayGrow: view.mayGrow });
   const blocks = packRuns(item.runs(), view).filter((block) => block.value !== false);
+  // Up to the stop, the end of the record may still come.
+  const end = blocks.at(-1);
+  if (view.mayGrow && end?.kind === "none") end.kind = "reading";
   track.replaceChildren(...blocks.map((block) => makeBlock(block, item, clip)));
 }
 
@@ -201,6 +209,7 @@ function makeBlock({ from, to, value, kind }, item, clip) {
   block.style.left = `${from}px`;
   block.style.width = `${to - from}px`;
   if (kind === "none") block.textContent = NO_RECORD;
+  else if (kind === "reading") block.textContent = READING;
   else if (kind === "value" && value !== true) {
     block.textContent = item.isStep ? bandText(value, clip.hello, block) : formatValue(value);
   }
@@ -212,7 +221,7 @@ function bandText(value, hello, block) {
   const [step, state] = value.split("/").map(Number);
   setAttribute(block, "data-state", state);
   const name = stepName(hello, step);
-  if (state === RUNNING) return name;
+  if (state === STATE_NUMBERS.running) return name;
   const text = BAND_TEXTS[state] ?? `状態 ${state}`;
   return step === 0 ? text : `${text}（${name}）`;
 }
@@ -220,26 +229,25 @@ function bandText(value, hello, block) {
 // --- the step and the conditions ---
 
 function drawSituation(recording) {
-  const { clip, atStop, recorded, image } = recording;
-  parts.noRecord.hidden = recorded || atStop;
-  parts.onlyStop.hidden = recorded || !atStop;
+  const { clip, scan, atStop, recorded, pending, image } = recording;
+  parts.noRecord.hidden = recorded || atStop || pending;
+  parts.onlyStop.hidden = recorded || !atStop || pending;
+  parts.reading.hidden = !pending;
   const step = image?.step ?? null;
   const state = image?.state ?? null;
-  setText(parts.step, step === null ? NO_RECORD : stepName(clip.hello, step));
-  setText(parts.state, state === null ? NO_RECORD : STATE_TEXTS[state] ?? `わからない状態（番号 ${state}）`);
+  const none = pending ? READING : NO_RECORD;
+  setText(parts.step, step === null ? none : stepName(clip.hello, step));
+  setText(parts.state, state === null ? none : STATE_TEXTS[state] ?? `わからない状態（番号 ${state}）`);
   const limit = step === null ? 0 : limitOf(clip.hello, step);
-  setText(parts.limit, limit > 0 ? formatSeconds(limit, limit) : step === null ? NO_RECORD : "なし");
-  setText(parts.inStep, step === null ? NO_RECORD : timeInStep(recording, limit));
+  setText(parts.limit, limit > 0 ? formatSeconds(limit, limit) : step === null ? none : "なし");
+  setText(parts.inStep, step === null ? none : inStepText(timeInStep(clip, scan), limit));
+  setText(parts.inStepLabel, `工程に入ってから${state === STATE_NUMBERS.stopped ? "（止まった時点）" : ""}`);
   drawConditionsOf(recording);
 }
 
-function timeInStep({ clip, scan, atStop }, limit) {
-  if (atStop) return formatSeconds(clip.stop.diag.in_step_us, limit);
-  const began = stepBegan(clip, scan);
-  const { us, exact } = timeOfScan(clip, scan);
-  const text = formatSeconds(us - began.us, limit);
-  // The step can have begun before the record did.
-  return `${exact && began.known ? "" : "約"}${text}${began.known ? "" : "以上"}`;
+function inStepText(time, limit) {
+  if (!time) return UNKNOWN;
+  return `${time.exact ? "" : "約"}${formatSeconds(time.us, limit)}${time.atLeast ? "以上" : ""}`;
 }
 
 function drawConditionsOf({ clip, atStop }) {

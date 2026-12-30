@@ -11,8 +11,8 @@ const LEVELS_MS = [10_000, 30_000, 300_000, 3_600_000];
 const LEVELS_WITHOUT_STOP_MS = [15_000, ...LEVELS_MS.slice(1)];
 const MAX_MS = 3_600_000;
 const AFTER_MS = 5_000;
-// The seconds after a stop that has just been are asked for again until they are there, or the PLC stands still.
-const REFRESHES = 8;
+// So many equal answers, a second apart, and no more is expected. The tool needs 5 s to see that a connection is dead.
+const UNCHANGED_ANSWERS = 8;
 
 export class Recording {
   clip = null;      // the newest answer
@@ -25,7 +25,7 @@ export class Recording {
   #levels;
   #tool;
   #dropped = false;
-  #refreshes = 0;
+  #refreshing = false;
   #clock = null;    // {us, wallUs}: the same moment by the clock of the PLC and as time of day
   #takenAt = 0;
 
@@ -155,7 +155,7 @@ export class Recording {
       this.noOlder = true;
       return;
     }
-    if (this.noOlder || this.#reaches(this.#levels[this.#level])) return;
+    if (this.noOlder || this.#reaches(this.clip, this.#levels[this.#level])) return;
     try {
       const widest = await this.#ask(MAX_MS);
       if (widest.hello.boot === this.clip.hello.boot) this.noOlder = firstScan(widest) >= firstScan(this.clip);
@@ -165,11 +165,10 @@ export class Recording {
     }
   }
 
-  #reaches(beforeMs) {
-    const { segments, hello } = this.clip;
-    const [first] = segments;
+  #reaches(clip, beforeMs) {
+    const [first] = clip.segments;
     const asked = timeOfScan(this.clip, this.anchor).us - beforeMs * 1000;
-    return Boolean(first) && first.from_us <= asked + hello.cycle_us;
+    return Boolean(first) && first.from_us <= asked + clip.hello.cycle_us;
   }
 
   get canWiden() {
@@ -207,27 +206,59 @@ export class Recording {
     this.noOlder = true;
   }
 
-  /** Adds what comes in the seconds after a stop. */
+  /** Adds what comes in the seconds after a stop, until it is all there or nothing more comes. */
   async #refresh() {
-    while (this.key !== null && !this.#dropped && this.#refreshes++ < REFRESHES && this.#isUnfinished()) {
+    if (this.key === null) return;
+    this.#refreshing = true;
+    let unchanged = 0;
+    while (!this.#dropped && !this.#isComplete() && unchanged < UNCHANGED_ANSWERS) {
       await pause();
+      // The view can be older than the clip, so this is only looked at after a while.
+      const gone = this.#isGone();
       const level = this.#level;
       try {
         const clip = await this.#ask(this.#levels[level]);
-        // The record of a PLC that was started again can be shorter than what is here.
-        if (level === this.#level && firstScan(clip) <= firstScan(this.clip) && lastScan(clip) > lastScan(this.clip)) {
+        if (level !== this.#level) continue;  // it was widened in the meantime
+        if (this.#adds(clip)) {
           this.#take(clip);
+          unchanged = 0;
+        } else {
+          unchanged += 1;
         }
+        if (gone) break;
       } catch {
-        // The next one may succeed.
+        // No answer says nothing about the record.
       }
     }
+    this.#refreshing = false;
+    this.#tool.changed();
   }
 
-  #isUnfinished() {
+  /** Whether the PLC of the record was started again. Without a view of any PLC that is not known. */
+  #isGone() {
+    const boot = this.#tool.boot();
+    return boot !== null && boot !== this.clip.hello.boot;
+  }
+
+  /** Whether an answer has more at its end, and does not lack what is here at the start. */
+  #adds(clip) {
+    if (lastScan(clip) <= lastScan(this.clip)) return false;
+    return firstScan(clip) <= firstScan(this.clip) || this.#reaches(clip, this.#levels[this.#level]);
+  }
+
+  #isComplete() {
     const { segments, stop, hello } = this.clip;
-    const end = segments.length ? segments.at(-1).to_us : 0;
-    return hello.boot === this.#tool.boot() && end < stop.mono_us + AFTER_MS * 1000 - hello.cycle_us;
+    return segments.length > 0 && segments.at(-1).to_us >= stop.mono_us + AFTER_MS * 1000 - hello.cycle_us;
+  }
+
+  /** Whether the scan that is looked at is not there yet, but may still come. */
+  get pending() {
+    return this.clip !== null && this.scan > lastScan(this.clip) && this.mayGrow;
+  }
+
+  /** Whether more may still come after the last scan. */
+  get mayGrow() {
+    return this.#refreshing && !this.#isGone();
   }
 }
 

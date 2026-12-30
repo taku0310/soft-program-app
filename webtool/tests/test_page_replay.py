@@ -39,6 +39,12 @@ def expect_scan(page, scan: int) -> None:
     expect(page.locator("#moment-scan")).to_have_text(f"スキャン {scan}")
 
 
+def go_to(page, scan: int) -> None:
+    page.locator("#slider").evaluate(
+        "(slider, scan) => { slider.value = scan; slider.dispatchEvent(new Event('input')); }", scan)
+    expect_scan(page, scan)
+
+
 def blocks(page, track: str) -> list[list]:
     """What is drawn in a track: [kind, text, from, to], the places in 1/100 of its width."""
     return page.locator(f'[data-track="{track}"]').evaluate("""track => {
@@ -181,8 +187,7 @@ def test_unknown_byte_is_no_record(tool, page):
     tool.plc.stop(80)
     show(tool, page)
     open_stop(page)
-    page.locator("#slider").evaluate("(slider) => { slider.value = 31; slider.dispatchEvent(new Event('input')); }")
-    expect_scan(page, 31)
+    go_to(page, 31)
     expect(watched(page, "%QX1.7")).to_have_text("ON")
     expect(watched(page, "%IX1.0")).to_have_text("記録なし")
     expect(page.locator("#step")).to_have_text("記録なし")
@@ -197,7 +202,10 @@ def test_stop_outside_the_record(tool, page):
     page.route("**/api/clips/*", empty)
     tool.plc.begin()
     tool.plc.stop(1200, i=AFTER)
+    # Of a PLC that is gone, so that nothing can still come.
+    tool.plc.boot(hello(boot="00000000000000b2"), i=BEFORE, diag=RUNNING)
     show(tool, page)
+    expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
     open_stop(page)
     expect_scan(page, 1200)
     expect(page.locator("#moment")).to_have_text("止まった瞬間")
@@ -310,6 +318,24 @@ def test_new_stop_does_not_move_the_page(tool, page):
     expect(page.locator("#new-stop")).to_be_hidden()
 
 
+def test_click_before_the_next_record_is_there(tool, page):
+    """The buttons of the record before are still on the page for a moment."""
+    tool.plc.begin()
+    tool.plc.stop(41)
+    tool.plc.set(diag=RUNNING)
+    tool.plc.stop(80)
+    show(tool, page)
+    open_stop(page)
+    page.locator("#scan-back").click()
+    expect_scan(page, 79)
+    page.evaluate("""() => {
+      document.querySelectorAll("#history tbody tr")[1].click();
+      for (const id of ["to-stop", "scan-back", "change-back", "change-forward", "widen"]) document.getElementById(id).click();
+      document.getElementById("slider").dispatchEvent(new Event("input"));
+    }""")
+    expect_scan(page, 41)
+
+
 # --- the step and the conditions ---
 
 
@@ -347,6 +373,50 @@ def test_step_of_the_moment(tool, page):
     expect(page.locator("#step")).to_have_text("準備")
     expect(page.locator("#step-time")).to_have_text("約0.0秒")
     expect(page.locator("#step-limit")).to_have_text("なし")
+
+
+def test_time_in_step_ends_with_the_stop(tool, page):
+    tool.plc.begin()
+    tool.plc.stop(41)
+    tool.plc.tick(200)
+    show(tool, page)
+    open_stop(page)
+    expect(page.locator("#step-time")).to_have_text("0.3秒")
+    expect(page.locator("#step-time-label")).to_have_text("工程に入ってから（止まった時点）")
+    go_to(page, 241)
+    expect(page.locator("#step-state")).to_have_text("異常で停止")
+    expect(page.locator("#step-time")).to_have_text("0.3秒")
+    expect(page.locator("#step-time-label")).to_have_text("工程に入ってから（止まった時点）")
+    go_to(page, 20)
+    expect(page.locator("#step-time")).to_have_text("約0.2秒")
+    expect(page.locator("#step-time-label")).to_have_text("工程に入ってから")
+
+
+def test_time_in_step_after_a_resume(tool, page):
+    """The step goes on after the stop, and nothing says from when its time counts again."""
+    tool.plc.begin()
+    tool.plc.stop(80)
+    tool.plc.tick(100)
+    tool.plc.set(diag=RUNNING)  # at 181
+    tool.plc.stop(300)
+    tool.plc.tick(100)
+    show(tool, page)
+    open_stop(page)
+    expect(page.locator("#step-time")).to_have_text("0.3秒")
+    go_to(page, 350)
+    expect(page.locator("#step-time")).to_have_text("0.3秒")
+    go_to(page, 250)
+    expect(page.locator("#step-state")).to_have_text("運転中")
+    expect(page.locator("#step-time")).to_have_text("不明")
+    go_to(page, 181)
+    expect(page.locator("#step-time")).to_have_text("不明")
+    go_to(page, 120)  # after the first stop, which is not the chosen one
+    expect(page.locator("#step-time")).to_have_text("0.8秒")
+    open_stop(page, 1)
+    expect_scan(page, 80)
+    go_to(page, 350)  # after the second one, whose time is not in this record
+    expect(page.locator("#step-state")).to_have_text("異常で停止")
+    expect(page.locator("#step-time")).to_have_text("不明")
 
 
 # --- which record ---
@@ -430,6 +500,9 @@ def test_widen_the_range(tool, page):
     expect(page.locator("#slider")).to_have_attribute("min", "0")
     expect(page.locator("#no-older")).to_have_text("ここより前の記録はありません")
     expect(page.locator("#widen")).to_be_disabled()
+    note, track = (page.locator(part).evaluate("part => part.getBoundingClientRect().left")
+                   for part in ("#no-older", "[data-track=step]"))
+    assert abs(note - track) <= 2
 
 
 def test_widen_over_a_hole(tool, page):
@@ -481,7 +554,150 @@ def test_what_comes_after_a_fresh_stop(tool, page):
     expect_scan(page, 142)
 
 
+def test_stop_that_is_listed_before_the_view_knows_the_plc(tool, page):
+    """A slow start: the first view is from before the PLC was there, and the history has the stop already."""
+    held, released = [], []
+
+    def hold(socket):
+        server = socket.connect_to_server()
+
+        def pass_on(message):
+            if released:
+                socket.send(message)
+                return
+            if not held:
+                socket.send(json.dumps({**json.loads(message), "boot": None, "stops": 0, "state": None, "age_ms": None}))
+            held.append(message)
+
+        server.on_message(pass_on)
+        released_by.append(lambda: socket.send(held[-1]))
+
+    released_by = []
+    page.route_web_socket("**/ws", hold)
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page, run=False)
+    open_stop(page)
+    expect(page.locator("#slider")).to_have_attribute("max", "41")
+    page.wait_for_timeout(300)
+    released.append(True)
+    released_by[0]()
+    tool.plc.tick(100)
+    tool.plc.set(i=AFTER)  # at 142
+    expect(page.locator("#slider")).to_have_attribute("max", "142")
+    expect_scan(page, 41)
+
+
+def without_the_stop(answer: dict) -> dict:
+    """What the tool answers while the last events are still on their way."""
+    [segment] = answer["segments"]
+    events = [event for event in segment["events"] if event[1] <= 30]
+    return {**answer, "segments": [{**segment, "events": events, "to_scan": 30, "to_us": START_MONO_US + 300_000}]}
+
+
+def test_record_of_a_fresh_stop_is_still_read(tool, page):
+    late = [True]
+
+    def answer(route):
+        real = route.fetch()
+        route.fulfill(response=real, json=without_the_stop(real.json()) if late[0] else real.json())
+
+    page.route("**/api/clips/*before_ms=10000*", answer)
+    tool.plc.begin()
+    tool.plc.stop(41, i=AFTER)
+    show(tool, page)
+    open_stop(page)
+    expect(page.locator("#still-reading")).to_have_text("記録を読み込んでいます")
+    expect(page.locator("#only-stop")).to_be_hidden()
+    expect(watched(page, "%IX1.0")).to_have_text("OFF")
+    page.locator("#scan-back").click()
+    expect(watched(page, "%IX1.0")).to_have_text("読込中")
+    expect(page.locator("#step")).to_have_text("読込中")
+    expect(page.locator("#no-record")).to_be_hidden()
+    assert "none" not in [block[0] for block in blocks(page, "%IX1.0")]
+    late[0] = False
+    expect(watched(page, "%IX1.0")).to_have_text("ON")
+    expect(page.locator("#still-reading")).to_be_hidden()
+
+
+def test_reading_ends_when_nothing_comes(tool, page):
+    asked = []
+
+    def answer(route):
+        real = route.fetch()
+        asked.append(route.request.url)
+        route.fulfill(response=real, json=without_the_stop(real.json()))
+
+    page.clock.install()
+    page.route("**/api/clips/*before_ms=10000*", answer)
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page)
+    open_stop(page)
+    expect(page.locator("#still-reading")).to_be_visible()
+    for _ in range(20):
+        page.clock.fast_forward(1000)
+        page.wait_for_timeout(100)
+    expect(page.locator("#only-stop")).to_be_visible()
+    expect(page.locator("#still-reading")).to_be_hidden()
+    before = len(asked)
+    assert 2 <= before < 20
+    page.clock.fast_forward(5000)
+    page.wait_for_timeout(300)
+    assert len(asked) == before
+
+
+def test_failed_tries_do_not_end_the_reading(tool, page):
+    page.clock.install()
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page, run=False)
+    open_stop(page)
+    expect(page.locator("#slider")).to_have_attribute("max", "41")
+    page.route("**/api/clips/*", lambda route: route.abort())
+    for _ in range(12):
+        with page.expect_event("requestfailed"):
+            page.clock.fast_forward(1000)
+    tool.plc.tick(600)
+    page.unroute("**/api/clips/*")
+    expect(page.locator("#slider")).to_have_attribute("max", "541")
+    expect_scan(page, 41)
+
+
 # --- the bands ---
+
+
+BURST = [{"from": at, "to": at + 10, "value": at // 10 % 2 == 0} for at in range(0, 500, 10)]
+
+
+@pytest.mark.parametrize(("runs", "expected"), [
+    ([*BURST, {"from": 500, "to": 100_000, "value": True}], [["many", None, 0, 1], ["value", True, 1, 100]]),
+    ([*BURST, {"from": 500, "to": 100_000, "value": False}], [["many", None, 0, 1], ["value", False, 1, 100]]),
+    ([*BURST, {"from": 500, "to": 40_000, "value": None}, {"from": 40_000, "to": 100_000, "value": True}],
+     [["many", None, 0, 1], ["none", None, 1, 40], ["value", True, 40, 100]]),
+    # A hole of a tenth of a pixel, in a burst and in a steady value.
+    ([*BURST, {"from": 500, "to": 600, "value": None}, {"from": 600, "to": 100_000, "value": True}],
+     [["none", None, 0, 1], ["value", True, 1, 100]]),
+    ([{"from": 0, "to": 50_600, "value": True}, {"from": 50_600, "to": 50_700, "value": None},
+      {"from": 50_700, "to": 100_000, "value": True}],
+     [["value", True, 0, 50], ["none", None, 50, 51], ["value", True, 51, 100]]),
+    ([{"from": 0, "to": 50_300, "value": True}, *({**run, "from": run["from"] + 50_300, "to": run["to"] + 50_300}
+                                                 for run in BURST), {"from": 50_800, "to": 100_000, "value": True}],
+     [["value", True, 0, 50], ["many", None, 50, 51], ["value", True, 51, 100]]),
+    # What changes in the last scan.
+    ([{"from": 0, "to": 100_000, "value": False}, {"from": 100_000, "to": 100_000, "value": True}],
+     [["value", False, 0, 99], ["many", None, 99, 100]]),
+], ids=["on", "off", "hole", "tiny_hole", "tiny_hole_in_on", "burst_in_on", "last_scan"])
+def test_blocks_are_where_they_belong(tool, page, runs, expected):
+    """100 pixels of 1000 us each."""
+    tool.start()
+    page.goto(tool.url)
+    found = page.evaluate("""async (runs) => {
+      const { packRuns } = await import("/static/js/model.js");
+      const blocks = packRuns(runs, { startUs: 0, endUs: 100000, width: 100 });
+      return blocks.map(({ kind, value, from, to }) => [kind, value, from, to]);
+    }""", runs)
+    assert found == expected
 
 
 def test_bands(tool, page):
@@ -522,55 +738,62 @@ def test_chosen_signals_have_a_track(tool, page):
     expect(page.locator('[data-track="%QB1"]')).to_contain_text("0x00")
 
 
-def test_many_events(tool, page, record_property):
-    """Ten changes in each of 9,900 scans of 1 ms, one of them of a signal that is shown."""
-    first = hello(cycle_us=1000, input_bytes=3, output_bytes=2)
-    tool.plc.begin(first)
-    start, seq, items = tool.plc.scan, 5, []
+def chatter() -> list[list]:
+    """Ten changes in each scan of 1 ms. OUT_B changes in every scan up to 7,999 and stays ON from there."""
+    items, seq, bit = [], 5, 1
     for scan in range(1, 10_000):
-        us = START_MONO_US + scan * 1000
         for at in range(10):
-            before, after = (1, 0) if (scan * 10 + at) // 2 % 2 else (0, 1)
             seq += 1
-            shown = ["Q", 1, 1, 128 * (scan % 2 == 0), 128 * (scan % 2)]
-            items.append([seq, scan, us, *(["I", 1, 1, before, after] if at else shown)])
-    assert start == 0 and len(items) == 99_990
+            if at == 0 and scan < 8000:
+                change = ["Q", 1, 1, 128 * (1 - scan % 2), 128 * (scan % 2)]
+            else:
+                change = ["I", 1, 1, bit, 1 - bit]
+                bit = 1 - bit
+            items.append([seq, scan, START_MONO_US + scan * 1000, *change])
+    return items
+
+
+STEP_TIME = """async (id) => {
+  const frame = () => new Promise(done => requestAnimationFrame(done));
+  const times = [];
+  for (let count = 0; count < 20; count++) {
+    const scan = document.getElementById("moment-scan").textContent;
+    const began = performance.now();
+    document.getElementById(id).click();
+    while (document.getElementById("moment-scan").textContent === scan) await frame();
+    times.push(performance.now() - began);
+  }
+  return Math.max(...times);
+}"""
+
+
+def test_many_events(tool, page):
+    tool.plc.begin(hello(cycle_us=1000))
+    items = chatter()
+    assert len(items) == 99_990
     lines = [{"v": 1, "type": "events", "lost": 0, "items": items[at:at + 1000]} for at in range(0, len(items), 1000)]
     at_stop = {"scan": 10_000, "mono_us": START_MONO_US + 10_000_000, "wall_us": 1_798_605_737_000_000,
-               "i": "010000", "q": "0080", "io_fault_run": 0, "diag": STOPPED,
+               "i": bytes([1, items[-1][-1], 0]).hex(), "q": "0080", "io_fault_run": 0, "diag": STOPPED,
                "stats": {"scans": 1, "overruns": 0, "io_faults": 0, "last_scan_us": 1, "max_scan_us": 1,
                          "last_jitter_us": 0, "max_jitter_us": 0}}
-    last = [[seq + 1, 10_000, START_MONO_US + 10_000_000, "state", 0, 4, 2, 3]]
+    last = [[items[-1][0] + 1, 10_000, START_MONO_US + 10_000_000, "state", 0, 4, 2, 3]]
     tool.plc.write(*lines, {"v": 1, "type": "stop", "serial": 1, **at_stop},
                    {"v": 1, "type": "events", "lost": 0, "items": last}, {"v": 1, "type": "state", **at_stop})
     show(tool, page, run=False)
-    row = page.locator("#history tbody tr")
-    expect(row).to_have_count(1)
+    expect(page.locator("#history tbody tr")).to_have_count(1)
     with urlopen(f"{tool.url}api/clips/00000000000000a1-1") as answer:
         assert sum(len(segment["events"]) for segment in json.load(answer)["segments"]) > 99_000
     began = time.monotonic()
     open_stop(page)
     expect(watched(page, "%QX1.7")).to_have_text("ON")
     opened = time.monotonic() - began
-    took = page.evaluate("""async () => {
-      const frame = () => new Promise(done => requestAnimationFrame(done));
-      const times = [];
-      for (let count = 0; count < 20; count++) {
-        const scan = document.getElementById("moment-scan").textContent;
-        const began = performance.now();
-        document.getElementById("change-back").click();
-        while (document.getElementById("moment-scan").textContent === scan) await frame();
-        times.push(performance.now() - began);
-      }
-      return Math.max(...times);
-    }""")
-    drawn = page.locator('[data-track="%QX1.7"] > *').count()
-    width = page.locator('[data-track="%QX1.7"]').evaluate("track => track.clientWidth")
-    record_property("numbers", f"open {opened:.2f} s, next change {took:.0f} ms, {drawn} elements in {width} px")
-    print(f"open {opened:.2f} s, next change {took:.0f} ms, {drawn} elements in {width} px")
+    back, forward = (page.evaluate(STEP_TIME, button) for button in ("change-back", "change-forward"))
+    print(f"open {opened:.2f} s, previous change {back:.0f} ms, next change {forward:.0f} ms")
     assert opened < 3
-    assert took < 100
-    assert 0 < drawn <= width
+    assert back < 100
+    assert forward < 100
+    # The chatter ends where it ended, and does not push what follows out of the picture.
+    assert blocks(page, "%QX1.7") == [["many", "", 0, 80], ["on", "", 80, 100]]
 
 
 # --- the frame ---

@@ -177,7 +177,7 @@ body[data-stale] td[data-cell=value]:not([data-recorded]), body[data-stale] tr t
 .track i[data-kind=many], .key i[data-kind=many] { background: #7cbd96; }
 .track i[data-kind=value] { box-shadow: inset 2px 0 var(--ink); padding-left: 7px; }
 .track i[data-state="3"] { background: #fde3e1; color: var(--bad); }
-.track i[data-kind=none] { padding-left: 7px; color: var(--sub); }
+.track i[data-kind=none], .track i[data-kind=reading] { padding-left: 7px; color: var(--sub); }
 .track i[data-kind=none], .key i[data-kind=none] {
   background: repeating-linear-gradient(135deg, #fff 0 4px, #d3d8de 4px 6px);
 }
@@ -185,13 +185,14 @@ body[data-stale] td[data-cell=value]:not([data-recorded]), body[data-stale] tr t
 #cursor, #stop-line { position: absolute; top: 0; bottom: 0; }
 #cursor { width: 2px; margin-left: -1px; background: var(--act); }
 #stop-line { border-left: 1px dashed var(--bad); }
-.ends { display: flex; justify-content: space-between; gap: 12px; margin: 2px 12px 0 120px; }
+.ends { display: flex; flex-wrap: wrap; gap: 0 12px; margin: 2px 12px 0 120px; }
+#range-end { margin-left: auto; }
 .key { display: flex; gap: 6px; align-items: center; margin: 4px 0 12px 120px; }
 .key i { width: 24px; height: 12px; border: 1px solid var(--cell); }
 .key i + i, .key i[data-kind=many] { margin-left: 12px; }
 .split { display: flex; gap: 12px; }
 .split > * { flex: 1; min-width: 0; }
 .facts { table-layout: fixed; }
-.facts th { position: static; }
+.facts th { position: static; white-space: normal; }
 .facts th:first-child { width: 40%; }
 .hole { margin: 0 0 8px; padding: 4px 10px; border: 1px solid var(--ln); background: var(--ch); }

@@ -65,6 +65,6 @@ export function drawTexts(list, texts) {
 /** A cell with a value, in the colours of ON and OFF. */
 export function drawValue(cell, text, stale) {
   setText(cell, text);
-  setClass(cell, { ON: "on", OFF: "of", 不明: "unknown", 記録なし: "unknown" }[text] ?? "");
+  setClass(cell, { ON: "on", OFF: "of", 不明: "unknown", 記録なし: "unknown", 読込中: "unknown" }[text] ?? "");
   setAttribute(cell, "data-stale", stale);
 }

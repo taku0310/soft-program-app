@@ -2,7 +2,7 @@
 // The values of the signals someone wants to see. What is chosen stays in this browser.
 
 import { drawList, drawValue, el, setAttribute, setNote, setText } from "../dom.js";
-import { NO_RECORD, formatAddress, formatValue, parseAddress, readValue, trust } from "../model.js";
+import { NO_RECORD, READING, formatAddress, formatValue, parseAddress, readValue, trust } from "../model.js";
 
 let parts;
 let latest;  // the store, for what is typed or clicked between two drawings
@@ -72,7 +72,7 @@ function sourceOf(store) {
   }
   const { recording } = store;
   return { recording, hello: recording.clip?.hello ?? null, image: recording.image, stale: false, inputsOk: true,
-    unknown: recording.clip ? NO_RECORD : "読込中" };
+    unknown: !recording.clip || recording.pending ? READING : NO_RECORD };
 }
 
 /** The signals someone chose to see, whatever is searched for at the moment. */
