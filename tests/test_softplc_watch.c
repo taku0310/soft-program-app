@@ -10,7 +10,9 @@
  * where every scan happens when the test says so.
  *
  * The suite also runs on slow, busy machines. Waits are for an event and end
- * at HANG_MS; the few statements that are about time get three attempts.
+ * at HANG_MS. The few statements that are about time are repeated until they
+ * hold once: a machine that gets in the way does not do so every time, and a
+ * fault does. The numbers of attempts make the first as good as impossible.
  */
 #define _GNU_SOURCE   /* pipe2(), F_SETPIPE_SZ */
 #include <errno.h>
@@ -29,7 +31,8 @@
 #include "trace_reader.h"
 #include "trace_writer.h"
 
-#define ATTEMPTS 3
+#define ATTEMPTS      10
+#define RATE_ATTEMPTS 30   /* of a second each */
 
 /* The documented exit codes. */
 enum { EXIT_OTHER = 1, EXIT_USAGE = 2, EXIT_NO_TRACE = 4, EXIT_INCOMPATIBLE = 5 };
@@ -165,6 +168,7 @@ typedef struct {
 } watch_t;
 
 static watch_t g_w;
+static int     g_watch_stdin;   /* for the next one; 0 shares the test's */
 
 /** @p a and @p b are its arguments, either may be NULL. */
 static watch_t *start_watch(char *const *env, const char *a, const char *b) {
@@ -181,7 +185,8 @@ static watch_t *start_watch(char *const *env, const char *a, const char *b) {
     char *const only_conf[] = { g_conf_env, NULL };
     /* SIGKILL, because one of the tests stops it, and a stopped process does
      * not act on anything else. */
-    const process_opts_t o = { .env = env ? env : only_conf, .out_fd = fds[1],
+    const process_opts_t o = { .env = env ? env : only_conf,
+                               .in_fd = g_watch_stdin, .out_fd = fds[1],
                                .err_path = g_watch_err, .orphan_sig = SIGKILL };
     g_w.pid = start_process(argv, &o);
     remember(g_w.pid);
@@ -298,7 +303,7 @@ static void test_bad_option(void) {
     for (size_t k = 0; k < sizeof(bad) / sizeof(bad[0]); ++k) {
         watch_t *w = start_watch(NULL, bad[k][0], bad[k][1]);
         CHECK_ENDED(w, EXIT_USAGE);
-        CHECK(strstr(file_text(g_watch_err), "usage: softplc-watch [--once] [INSTANCE]") != NULL);
+        CHECK(strstr(file_text(g_watch_err), "usage: softplc-watch [--once] [--until-stdin-closes] [INSTANCE]") != NULL);
     }
 }
 
@@ -535,21 +540,20 @@ static void test_stream_order(void) {
     const pid_t plc = start_plc(g_instance);
     wait_stopped(g_instance);
 
-    int states = 0, others = 1;
-    for (int n = 0; n < ATTEMPTS && (others || states < 8 || states > 11); ++n) {
-        watch_t *w = start_watch(NULL, g_instance, NULL);
-        CHECK_TYPE(next_line(w, HANG_MS), "hello");
-        CHECK_TYPE(next_line(w, HANG_MS), "stop");
-        CHECK_TYPE(next_line(w, HANG_MS), "events");
-        /* The program changes nothing now, so from here on there are states
-         * only, unless the machine holds up the PLC for as long as a stall. */
-        const char *line = next_line(w, HANG_MS);
-        others = !is_type(line, "state");
-        uint64_t last = others ? 0 : number_of(line, "scan");
-        const int64_t end = now_ms() + 1000;
-        for (states = 0; now_ms() < end; ) {
-            line = next_line(w, (int)(end - now_ms()));
-            if (!line) break;
+    watch_t *w = start_watch(NULL, g_instance, NULL);
+    CHECK_TYPE(next_line(w, HANG_MS), "hello");
+    CHECK_TYPE(next_line(w, HANG_MS), "stop");
+    CHECK_TYPE(next_line(w, HANG_MS), "events");
+
+    /* The program changes nothing now, so from here on there are states only,
+     * ten a second, unless the machine holds something up. */
+    uint64_t last = 0;
+    int good = 0;
+    for (int n = 0; n < RATE_ATTEMPTS && !good; ++n) {
+        int states = 0, others = 0;
+        const char *line;
+        for (const int64_t end = now_ms() + 1000; now_ms() < end; ) {
+            if ((line = next_line(w, (int)(end - now_ms()))) == NULL) break;
             if (!is_type(line, "state")) {
                 fprintf(stderr, "attempt %d: %.200s\n", n + 1, line);
                 others++;
@@ -559,11 +563,11 @@ static void test_stream_order(void) {
             last = number_of(line, "scan");
             states++;
         }
-        if (states < 8 || states > 11) fprintf(stderr, "attempt %d: %d states in a second\n", n + 1, states);
-        end_watch(w);
+        good = others == 0 && states >= 8 && states <= 11;
+        if (!good) fprintf(stderr, "attempt %d: %d states in a second\n", n + 1, states);
     }
-    CHECK_EQ_INT(others, 0);
-    CHECK(states >= 8 && states <= 11);
+    CHECK(good);
+    end_watch(w);
     stop_plc(plc);
 }
 
@@ -683,16 +687,71 @@ static void wait_next_scan(trace_reader_t *r, trace_state_t *s) {
 }
 
 /**
+ * `docker exec` does not end what it started when it is itself ended: the
+ * watcher's output stays open, so nothing but its input can tell it.
+ */
+static void test_until_stdin_closes(void) {
+    static const char opt[] = "--until-stdin-closes";
+    int in[2];
+
+    /* While it has nothing to write. */
+    if (pipe2(in, O_CLOEXEC) != 0) { perror("pipe2"); exit(EXIT_FAILURE); }
+    g_watch_stdin = in[0];
+    watch_t *w = start_watch(NULL, opt, g_instance);
+    close(in[0]);
+    CHECK_LINE(next_line(w, HANG_MS), WAITING_LINE);
+    CHECK_EQ_INT(write(in[1], "x\n", 2), 2);      /* input is not an end */
+    const pid_t plc = start_plc(g_instance);
+    CHECK_TYPE(next_line(w, HANG_MS), "hello");
+    stop_plc(plc);
+    CHECK(skip_to(w, "waiting") != NULL);
+    close(in[1]);
+    CHECK_ENDED(w, 0);
+
+    /* And while it hangs in a write that nobody will ever take. */
+    const pid_t plc2 = start_plc(g_instance);
+    static trace_state_t s;
+    trace_reader_close(wait_trace(g_instance, &s));
+    if (pipe2(in, O_CLOEXEC) != 0) { perror("pipe2"); exit(EXIT_FAILURE); }
+    g_watch_stdin = in[0];
+    w = start_watch(NULL, opt, g_instance);
+    close(in[0]);
+    wait_stuck(w);
+    close(in[1]);
+    CHECK_EQ_INT(wait_process(w->pid), 0);
+    forget(w->pid);
+    close(w->fd);
+
+    /* Without the option an input that is closed means nothing: that is how
+     * it runs in the background. */
+    g_watch_stdin = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    w = start_watch(NULL, g_instance, NULL);
+    close(g_watch_stdin);
+    g_watch_stdin = 0;
+    CHECK(skip_to(w, "state") != NULL);
+    CHECK(skip_to(w, "state") != NULL);
+    end_watch(w);
+    stop_plc(plc2);
+}
+
+/**
  * The run to compare with is another PLC beside this one, for the same time.
  * That puts whatever else the machine is doing into both numbers, which one
  * after the other would not. The number of scans is compared as well: time
  * lost between two scans is not an overrun.
+ *
+ * On a busy machine both have overruns, and which of the two has more is down
+ * to chance. So no single comparison tells: a reader that did slow the PLC
+ * would lose all of them, and chance alone does that once in a thousand runs.
+ * Which PLC starts first alternates, so as not to favour one.
  */
 static void test_stuck_reader_does_not_slow_the_core(void) {
     static trace_state_t alone0, alone1, read0, read1;
     int good = 0;
     for (int n = 0; n < ATTEMPTS && !good; ++n) {
-        const pid_t plc_alone = start_plc(g_other), plc_read = start_plc(g_instance);
+        const char *const first = n % 2 ? g_instance : g_other;
+        const pid_t plc_1 = start_plc(first);
+        const pid_t plc_2 = start_plc(first == g_other ? g_instance : g_other);
         trace_reader_t *alone = wait_trace(g_other, &alone0);
         trace_reader_t *read_ = wait_trace(g_instance, &read0);
         trace_reader_state(alone, &alone0);
@@ -723,8 +782,8 @@ static void test_stuck_reader_does_not_slow_the_core(void) {
 
         trace_reader_close(alone);
         trace_reader_close(read_);
-        stop_plc(plc_alone);
-        stop_plc(plc_read);
+        stop_plc(plc_1);
+        stop_plc(plc_2);
     }
     CHECK(good);
 }
@@ -755,6 +814,7 @@ int main(void) {
     test_restart();
     test_killed_core_is_stalled();
     test_killed_before_connecting();
+    test_until_stdin_closes();
     test_stuck_reader_does_not_slow_the_core();
     TEST_REPORT("softplc_watch");
 }

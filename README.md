@@ -234,6 +234,11 @@ The instance defaults to `SOFTPLC_INSTANCE`, then to `default`.
 
 * Run it as the user the core runs as: the region is created `0600`. In the
   containers, `docker exec <core container> softplc-watch` does that.
+* `docker exec` does not take the watcher with it when it is ended from outside:
+  the watcher stays in the container. A tool that starts and ends it should
+  attach its standard input and use `--until-stdin-closes`:
+  `docker exec -i <core container> softplc-watch --until-stdin-closes`, or
+  `docker compose exec -T ...`, which attaches it by itself.
 * A clean stop of the PLC removes the record. A killed PLC leaves it behind:
   the next start with the trace on replaces it; with the trace off it stays,
   and is reported as `stalled`.
@@ -241,7 +246,7 @@ The instance defaults to `SOFTPLC_INSTANCE`, then to `default`.
 * `%I` is recorded as it is when the scan ends, so a program that writes to
   `%I` changes what is recorded.
 * The settings include every `SOFTPLC_*` one. Where the name looks like that of a
-  secret (`TOKEN`, `PASSWORD`, `SECRET`, a final `KEY` and so on) the value is
+  secret (`TOKEN`, `PASSWORD`, `SECRET`, `AUTH`, a final `KEY` and so on) the value is
   recorded as `(hidden)`; do not rely on it for a secret under another name.
 * A PLC that stops scanning is reported as `stalled`, and no `state` is written
   for it.

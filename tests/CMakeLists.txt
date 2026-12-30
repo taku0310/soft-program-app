@@ -106,4 +106,4 @@ target_compile_definitions(test_softplc_watch PRIVATE
   FIXTURE_PATH="$<TARGET_FILE:softplc_watch_fixture>")
 add_dependencies(test_softplc_watch softplc-watch softplc_watch_fixture)
 add_test(NAME test_softplc_watch COMMAND test_softplc_watch)
-set_tests_properties(test_softplc_watch PROPERTIES TIMEOUT 180)
+set_tests_properties(test_softplc_watch PROPERTIES TIMEOUT 300)

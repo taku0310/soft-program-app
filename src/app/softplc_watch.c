@@ -3,7 +3,7 @@
  * @file softplc_watch.c
  * @brief Streams the trace of a running PLC to standard output as JSON lines.
  *
- *     softplc-watch [--once] [INSTANCE]
+ *     softplc-watch [--once] [--until-stdin-closes] [INSTANCE]
  *
  * INSTANCE defaults to SOFTPLC_INSTANCE (environment or config file), then to
  * "default". The PLC records only with `[core] trace = on`.
@@ -37,21 +37,28 @@
  * the last one is too old, it allows a second for a new one, and then writes
  * stalled in place of the state.
  *
+ * --until-stdin-closes ends it as soon as its standard input is at an end, at
+ * once if that is /dev/null. It is for a caller on the other side of `docker
+ * exec`: ending that command does not end what runs in the container, whose
+ * output stays open, but it does close the input if one is attached (`docker
+ * exec -i`, `docker compose exec -T`). What arrives on the input is ignored.
+ *
  * Exit status:
- *   0   --once: a state was written
+ *   0   --once: a state was written; --until-stdin-closes: it has closed
  *   1   the trace cannot be read (error io), the config file is not valid, or
  *       nobody reads the output any more (or death by SIGPIPE)
  *   2   usage
  *   4   --once: there is no trace, or no live scan in it
  *   5   the trace is of another version (error incompatible)
  *
- * Without --once it ends only on 1, 2, 5 or a signal.
+ * Without either option it ends only on 1, 2, 5 or a signal.
  *
  * Nothing here can hold up the PLC: the trace is mapped read-only and never
  * locked, so a watcher stuck in a write only loses events, and says so.
  */
 #include <errno.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -111,6 +118,23 @@ static void sleep_period(int64_t *at, int64_t period) {
 static bool output_closed(void) {
     struct pollfd p = { .fd = STDOUT_FILENO, .events = 0 };
     return poll(&p, 1, 0) > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+}
+
+/** On a thread of its own, because the main one may be stuck in a write that
+ *  nobody will ever take. */
+static void *end_with_stdin(void *unused) {
+    (void)unused;
+    char ignored[256];
+    for (;;) {
+        const ssize_t n = read(STDIN_FILENO, ignored, sizeof(ignored));
+        if (n > 0 || (n < 0 && errno == EINTR)) continue;
+        if (n < 0 && errno == EAGAIN) {        /* the caller's end is non-blocking */
+            struct pollfd p = { .fd = STDIN_FILENO, .events = POLLIN };
+            poll(&p, 1, -1);
+            continue;
+        }
+        _exit(EXIT_OK);     /* not exit(), which would wait for that write */
+    }
 }
 
 static bool write_stops(watch_t *w) {
@@ -264,29 +288,37 @@ static int run(const char *instance) {
 }
 
 static int usage(void) {
-    fputs("usage: softplc-watch [--once] [INSTANCE]\n"
+    fputs("usage: softplc-watch [--once] [--until-stdin-closes] [INSTANCE]\n"
           "\n"
           "Writes the trace of a running PLC as JSON lines, until interrupted.\n"
           "The PLC records one with [core] trace = on (SOFTPLC_TRACE=on).\n"
           "INSTANCE defaults to SOFTPLC_INSTANCE, then to \"default\".\n"
           "\n"
-          "  --once   write what there is now, with one state, and exit\n"
+          "  --once                write what there is now, with one state, and exit\n"
+          "  --until-stdin-closes  exit when standard input ends; for docker exec -i\n"
           "\n"
-          "exit status: 0 a state was written (--once); 1 the trace cannot be read\n"
-          "or the output is closed; 2 usage; 4 no trace, or no live scan in it\n"
-          "(--once); 5 the trace is of another version\n", stderr);
+          "exit status: 0 a state was written (--once), or standard input has closed\n"
+          "(--until-stdin-closes); 1 the trace cannot be read or the output is closed;\n"
+          "2 usage; 4 no trace, or no live scan in it (--once); 5 the trace is of\n"
+          "another version\n", stderr);
     return EXIT_USAGE;
 }
 
 int main(int argc, char **argv) {
-    bool once = false;
+    bool once = false, until_stdin_closes = false;
     const char *instance = NULL;
     for (int k = 1; k < argc; ++k) {
         if (strcmp(argv[k], "--once") == 0) once = true;
+        else if (strcmp(argv[k], "--until-stdin-closes") == 0) until_stdin_closes = true;
         else if (argv[k][0] == '-' || instance) return usage();
         else instance = argv[k];
     }
     if (plc_config_bootstrap("softplc-watch") != 0) return EXIT_OTHER;
     if (!instance) instance = plc_cfg_str("SOFTPLC_INSTANCE", "default");
+    pthread_t thread;
+    if (until_stdin_closes && pthread_create(&thread, NULL, end_with_stdin, NULL) != 0) {
+        PLC_LOG_ERR("cannot watch standard input");
+        return EXIT_OTHER;
+    }
     return once ? run_once(instance) : run(instance);
 }

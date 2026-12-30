@@ -23,6 +23,7 @@ void clear_settings(void);
 
 typedef struct {
     char *const *env;         /* "KEY=value" on top of no SOFTPLC_ settings; may be NULL */
+    int          in_fd;       /* its stdin, or 0 to share the test's */
     int          out_fd;      /* its stdout, or -1 to share the test's */
     const char  *err_path;    /* file for its stderr */
     int          orphan_sig;  /* what it gets if the test itself dies */

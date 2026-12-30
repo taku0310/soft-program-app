@@ -149,6 +149,16 @@ jobs:
           echo "exit code $code"
           [ "$code" -eq 0 ]
           grep -q '"type":"state"' <<<"$out"
+          # Ending `docker exec` leaves what it started, unless that notices
+          # its input close. The input is a pipe that stays open until then.
+          sleep 60 | docker exec -i "$name" softplc-watch --until-stdin-closes >/dev/null &
+          client=$!
+          watchers() { docker top "$name" -eo pid,args | grep -c -- --until-stdin-closes || true; }
+          for _ in $(seq 40); do [ "$(watchers)" -eq 1 ] && break; sleep 0.25; done
+          [ "$(watchers)" -eq 1 ]
+          kill -KILL "$client"
+          for _ in $(seq 40); do [ "$(watchers)" -eq 0 ] && break; sleep 0.25; done
+          [ "$(watchers)" -eq 0 ]
 
       # Configured entirely by mounted file, with no SOFTPLC_* in the
       # environment: the path a deployment that uses the file actually takes.

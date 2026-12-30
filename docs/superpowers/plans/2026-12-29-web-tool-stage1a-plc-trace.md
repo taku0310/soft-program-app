@@ -508,7 +508,7 @@ Expected: `plc_cfg_origin` などがなくビルドに失敗
 - 観測の呼び出しは、`plc_runtime_scan_once` の統計を更新した後に置く。
 - 記録する設定は、`ROLE`、`INSTANCE`、`ADAPTERS`、`CYCLE_US`、`FAILSAFE`、`MAX_SCANS`、`LOG_LEVEL`、`TRACE` の有効な値と、設定ファイルのほかの項目、`SOFTPLC_` で始まる環境変数。重なりは除く。`CYCLE_US` は、不正な値が既定値に置き換わった後の、実際に使う数字にする。
 - 機器表は `eip_scanner_config_load` で読み直し、9項目に組み立てる。スキャナのアダプタが組み込まれているときだけ（レビューで変更。3コンテナ構成は `role` を書かず `SOFTPLC_ADAPTERS` だけでスキャナを使うため、`role` では判断できない）。
-- 名前が秘密らしい設定（`TOKEN`、`PASSWORD`、`SECRET`、末尾の `KEY` など）は、値を `(hidden)` にして記録する。`softplc-watch` の出力はログに残りやすいため（レビューで追加）。
+- 名前が秘密らしい設定（`TOKEN`、`PASSWORD`、`SECRET`、`AUTH`、末尾の `KEY` など。切る前の名前で判定する）は、値を `(hidden)` にして記録する。`softplc-watch` の出力はログに残りやすいため（レビューで追加）。
 - `boot_id` は、起動の実時刻（ナノ秒）と `getpid()` から作り、0を避ける。
 - 本体の設定（上の行の `ROLE` から `TRACE` まで）は、不正な値が既定値に置き換わったら、出どころを「既定値」として記録する。ほかの設定は、書かれたとおりに記録する。理由: 設計書 5.1 は、有効な値とその出どころを残すと決めている。ほかの設定は、何が有効かを本体が知らない。
 - `wall_ns` は、そのスキャンの開始の実時刻にする。理由: `mono_ns` と同じ瞬間を指すため。
@@ -613,7 +613,7 @@ git commit -m "Write trace records as JSON lines"
 
 **Interfaces:**
 - Consumes: `trace_reader_*`（Task 3）、`json_*`（Task 5）、`plc_config_bootstrap`、`plc_cfg_str`
-- Produces: `softplc-watch [--once] [INSTANCE]`
+- Produces: `softplc-watch [--once] [--until-stdin-closes] [INSTANCE]`（`--until-stdin-closes` はレビューで追加。標準入力が閉じたら終了コード0で終わる）
 
 動作の決まり:
 
@@ -641,7 +641,7 @@ git commit -m "Write trace records as JSON lines"
 | `test_restart` | PLCを `SIGTERM` で止めて起動し直すと、`waiting` のあと、別の `boot` の `hello` が出る |
 | `test_killed_core_is_stalled` | PLCを `SIGKILL` すると、2秒以内に `stalled` が1行だけ出て、その後1秒間 `state` が出ない |
 | `test_incompatible` | 版の違う領域で終了コード5 |
-| `test_stuck_reader_does_not_slow_the_core` | `softplc-watch` の出力パイプを読まずに3秒置き、次に `SIGSTOP`、最後に `SIGKILL` する。その間、PLCのスキャンが進み続け、`overruns` が、`softplc-watch` を動かさない同じ長さの運転より増えない。周期は10 ms。共有のCIで揺れるので、増えたら最大3回までやり直し、毎回増えたら失敗とする |
+| `test_stuck_reader_does_not_slow_the_core` | `softplc-watch` の出力パイプを読まずに3秒置き、次に `SIGSTOP`、最後に `SIGKILL` する。その間、PLCのスキャンが進み続け、`overruns` が、`softplc-watch` を動かさない同じ長さの運転より増えない。周期は10 ms。共有のCIで揺れるので、増えたら最大10回までやり直し、毎回増えたら失敗とする（3回では、混んだ機械で偶然失敗しうるため、レビューで変更。このリポジトリを使うイメージの作成も止めてしまう） |
 
 停止と日本語の名前を通しで確かめるため、試験用のPLCプログラム `tests/watch_program/stopper.c` を足し、`SOFTPLC_PROGRAM_DIR` と同じ作りの別の実行ファイル `softplc_watch_fixture` を作る。このプログラムは、工程1「準備」を0.1秒、工程2「確認待ち」を制限0.3秒で待ち、時間切れで原因1「時間切れ」で止まる。設備の名前は使わない。`test_stop_record` は、`stop` の行に `"step":2`、`"causes":[1]` があり、`hello` に `確認待ち` があることを確かめる。
 
@@ -728,6 +728,7 @@ git commit -m "Document the trace and record why it is observation only"
 - 知らない行の種類とイベントの種類は読み飛ばす。
 - `settings` のうち本体の設定は効いている値。ほかは書かれたままと出所なので、誤った値とは分からず、既定のままのものは出ない。
 - `--once` の終了コード4は、記録がないか、動いているスキャンがないかのどちらか。最後の行（`waiting` か `stalled`）で見分ける。
+- **`softplc-watch` は、標準入力をつないだまま、`--until-stdin-closes` を付けて呼ぶ。** `docker compose exec -T` は標準入力をつなぐ（`docker exec` なら `-i`）。`docker exec` は、クライアントだけが終わってもコンテナの中のプロセスを終わらせない。実際のコンテナで確かめた（2026-12-30）: オプションなしでは、SIGKILL、SIGTERM、SIGINT のどれでも残り、オプションを付けると残らない。
 - 記録を読めないときの `error` の理由は `io`（終了コード1）。
 - スキャンごとの時刻の表は共有メモリにだけあり、JSONには出ない。入力の再生（段階3）には新しい行の種類が要るので、知らない種類は読み飛ばせるようにする。
 

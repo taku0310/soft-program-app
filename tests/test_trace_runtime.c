@@ -250,6 +250,16 @@ static void test_secret_values_are_masked(void) {
         (char[]){ "SOFTPLC_API_TOKEN=s3cret" },
         (char[]){ "SOFTPLC_API_KEY=s3cret" },
         (char[]){ "SOFTPLC_KEY_RATE=5" },
+        /* The part that gives it away is beyond what is kept of a name. */
+        (char[]){ "SOFTPLC_A_NAME_THAT_IS_LONGER_THAN_THE_SIXTY_THREE_BYTES_WHICH_"
+                  "ARE_RECORDED_OF_IT_TOKEN=s3cret" },
+        (char[]){ "SOFTPLC_DB_PWD=s3cret" },
+        (char[]){ "SOFTPLC_MQTT_AUTH=s3cret" },
+        (char[]){ "SOFTPLC_wifi_psk=s3cret" },
+        (char[]){ "SOFTPLC_PASSCODE=s3cret" },
+        /* Short words inside others are not those words. */
+        (char[]){ "SOFTPLC_AUTHOR=line" },
+        (char[]){ "SOFTPLC_BYPASS=1" },
         NULL
     };
     const trace_info_t *info = info_of_run(
@@ -260,6 +270,14 @@ static void test_secret_values_are_masked(void) {
     check_setting(info, "SOFTPLC_MQTT_PASSWORD", "(hidden)", TRACE_SRC_FILE);
     check_setting(info, "SOFTPLC_MQTT_USER", "line", TRACE_SRC_FILE);
     check_setting(info, "SOFTPLC_KEY_RATE", "5", TRACE_SRC_ENV);
+    check_setting(info, "SOFTPLC_A_NAME_THAT_IS_LONGER_THAN_THE_SIXTY_THREE_BYTES_WHICH_",
+                  "(hidden)", TRACE_SRC_ENV);
+    check_setting(info, "SOFTPLC_DB_PWD", "(hidden)", TRACE_SRC_ENV);
+    check_setting(info, "SOFTPLC_MQTT_AUTH", "(hidden)", TRACE_SRC_ENV);
+    check_setting(info, "SOFTPLC_wifi_psk", "(hidden)", TRACE_SRC_ENV);
+    check_setting(info, "SOFTPLC_PASSCODE", "(hidden)", TRACE_SRC_ENV);
+    check_setting(info, "SOFTPLC_AUTHOR", "line", TRACE_SRC_ENV);
+    check_setting(info, "SOFTPLC_BYPASS", "1", TRACE_SRC_ENV);
 }
 
 static void test_long_value_is_cut(void) {

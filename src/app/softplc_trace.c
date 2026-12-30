@@ -93,20 +93,27 @@ static const char *log_level_word(void) {
     return "info";
 }
 
-static int ends_with(const char *s, const char *end) {
-    const size_t n = strlen(s), m = strlen(end);
-    return n >= m && strcasecmp(s + n - m, end) == 0;
-}
-
 /** Judged by the name, which is all there is to go by. */
 static int looks_secret(const char *key) {
-    static const char *const words[] = {
-        "TOKEN", "PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "CREDENTIAL"
+    /* Long enough to mean nothing else, so also as a part of a word. */
+    static const char *const anywhere[] = {
+        "TOKEN", "PASSWORD", "PASSWD", "PASSPHRASE", "PASSCODE", "SECRET", "CREDENTIAL"
     };
-    for (size_t k = 0; k < sizeof(words) / sizeof(words[0]); ++k) {
-        if (strcasestr(key, words[k])) return 1;
+    /* These turn up in AUTHOR and BYPASS, so only between underscores. */
+    static const char *const words[] = { "PASS", "PWD", "AUTH", "PSK" };
+
+    for (size_t k = 0; k < sizeof(anywhere) / sizeof(anywhere[0]); ++k) {
+        if (strcasestr(key, anywhere[k])) return 1;
     }
-    return ends_with(key, "KEY") || ends_with(key, "_PASS");
+    for (const char *w = key; *w; ) {
+        const size_t n = strcspn(w, "_");
+        for (size_t k = 0; k < sizeof(words) / sizeof(words[0]); ++k) {
+            if (strlen(words[k]) == n && strncasecmp(w, words[k], n) == 0) return 1;
+        }
+        w += n + (w[n] == '_');
+    }
+    const size_t len = strlen(key);
+    return len >= 3 && strcasecmp(key + len - 3, "KEY") == 0;
 }
 
 /** Record a setting that is not the core's. The region is private, but what
@@ -149,9 +156,11 @@ static void collect_settings(trace_info_t *info, const char *instance,
     for (char *const *e = environ; e && *e; ++e) {
         const char *eq = strchr(*e, '=');
         if (!eq || !eq[1] || strncmp(*e, "SOFTPLC_", 8) != 0) continue;
-        char key[sizeof(info->settings[0].key)];
-        snprintf(key, sizeof(key), "%.*s", (int)(eq - *e), *e);
+        /* Whole: add() cuts it, but what makes it a secret may be at its end. */
+        char *key = strndup(*e, (size_t)(eq - *e));
+        if (!key) continue;
         add_other(&s, key, eq + 1, PLC_CFG_ENV);
+        free(key);
     }
 
     if (s.dropped) {

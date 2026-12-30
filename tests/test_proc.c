@@ -46,6 +46,8 @@ pid_t start_process(char *const argv[], const process_opts_t *o) {
         prctl(PR_SET_PDEATHSIG, o->orphan_sig);
         clear_settings();
         for (char *const *e = o->env; e && *e; ++e) putenv(*e);
+        if (o->in_fd > 0 && dup2(o->in_fd, STDIN_FILENO) < 0) _exit(127);
+        if (o->in_fd > 0) dup2(o->in_fd, STDIN_FILENO);
         if (o->out_fd >= 0) dup2(o->out_fd, STDOUT_FILENO);
         const int fd = open(o->err_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd >= 0) dup2(fd, STDERR_FILENO);
