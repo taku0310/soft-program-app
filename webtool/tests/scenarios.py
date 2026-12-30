@@ -26,6 +26,11 @@ CAUSES = [
 _STATE_NUMBERS = {"none": 0, "wait_link": 1, "running": 2, "stopped": 3}
 
 
+def _number(state: str | int) -> int:
+    """softplc-watch writes a state without a name as its number."""
+    return _STATE_NUMBERS.get(state, state)
+
+
 def hello(**changes) -> dict:
     return {
         "v": 1, "type": "hello", "instance": "test", "boot": BOOT, "start_mono_us": START_MONO_US,
@@ -106,7 +111,7 @@ class Plc:
             self._seq += events
             self.now.update(state)
             self._told = {"I": self.now["i"], "Q": self.now["q"], "step": self.now["diag"]["step"],
-                          "state": _STATE_NUMBERS[self.now["diag"]["state"]]}
+                          "state": _number(self.now["diag"]["state"])}
 
     def run(self) -> None:
         """Goes on scanning, with a state every 100 ms as softplc-watch writes it."""
@@ -141,7 +146,7 @@ class Plc:
                 if before != after:
                     items.append(self._event(kind, offset, 1, before, after))
             self._told[kind] = new
-        for kind, new in (("step", self.now["diag"]["step"]), ("state", _STATE_NUMBERS[self.now["diag"]["state"]])):
+        for kind, new in (("step", self.now["diag"]["step"]), ("state", _number(self.now["diag"]["state"]))):
             if self._told[kind] != new:
                 items.append(self._event(kind, 0, 2 if kind == "step" else 4, self._told[kind], new))
             self._told[kind] = new

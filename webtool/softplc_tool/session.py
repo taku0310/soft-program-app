@@ -118,11 +118,15 @@ class Session:
     def delete_all(self) -> None:
         self._keeper.delete_all(set(self._stops))
 
-    def close(self) -> None:
-        """No more lines will come. Saves what there is of the newest stops."""
+    def save_unfinished(self) -> None:
+        """Saves what there is of the newest stops, as no more lines of their PLC will come."""
         for key in self._unfinished:
             self._keeper.save(self._clip_to_save(key))
         self._unfinished = {}
+
+    def close(self) -> None:
+        """Nobody will ask for anything any more. What is waiting is still saved or deleted, see wait_saved()."""
+        self.save_unfinished()
         self._keeper.close()
 
     def wait_saved(self, seconds: float) -> None:
@@ -215,9 +219,7 @@ class Session:
         for key, stop in self._stops.items():
             if stop.kept is None:
                 stop.kept = self._clip_now(key, stop, KEPT_BEFORE_US, KEPT_AFTER_US)
-        for key in self._unfinished:
-            self._keeper.save(self._clip_to_save(key))
-        self._unfinished = {}
+        self.save_unfinished()
         if any(stop.item["boot"] in boots for stop in self._stops.values()):
             self.revision += 1  # "current" changes
         self._run = run

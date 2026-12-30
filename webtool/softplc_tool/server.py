@@ -11,7 +11,7 @@ from pathlib import Path
 
 from aiohttp import WSCloseCode, web
 
-from .archive import KEY
+from .clips import KEY
 from .equipment import Equipment, EquipmentError
 from .session import Session
 from .signals import load_signals, mismatch

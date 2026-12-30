@@ -598,6 +598,30 @@ async def test_stop_is_saved_when_the_tool_ends(fake_docker, tmp_path, tool_home
     assert segment["from_scan"] <= 41 <= segment["to_scan"]
 
 
+async def test_delete_while_the_tool_ends(fake_docker, tmp_path, tool_home, monkeypatch):
+    """The server still answers for a moment after the last line. What it says is deleted must be."""
+    fake_docker.lines(*RECORDED)
+    port, answers = free_port(), []
+    url = f"http://127.0.0.1:{port}"
+    cleanup = web.AppRunner.cleanup
+
+    async def late_request(self):
+        await asyncio.sleep(0.3)  # the last saves are done by now
+        async with aiohttp.ClientSession() as client, \
+                client.post(f"{url}/api/stops/{KEY}/delete", headers={"Origin": url}) as response:
+            answers.append(response.status)
+        await cleanup(self)
+
+    serving_it = asyncio.create_task(tool.serve(load_equipment(folder_of_machine(tmp_path)), port))
+    await until(lambda: list(tool_home.glob("*/stops/*.json")))
+    monkeypatch.setattr(web.AppRunner, "cleanup", late_request)
+    signal.raise_signal(signal.SIGTERM)
+    async with asyncio.timeout(5):
+        assert await serving_it == 0
+    assert answers == [204]
+    assert list(tool_home.glob("*/stops/*.json")) == []
+
+
 async def test_disk_that_hangs_does_not_keep_the_tool(fake_docker, tmp_path):
     fake_docker.lines(*RECORDED)
     script = ("import os, sys, time\n"

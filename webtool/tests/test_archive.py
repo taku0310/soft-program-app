@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from softplc_tool.archive import Archive, archive_folder, trim
+from softplc_tool.archive import Archive, archive_folder
+from softplc_tool.clips import trim
 from softplc_tool.session import Session
 from test_session import KEY, RUN, A, B, event, events, hello, ranges, state, stop, us
 
@@ -130,6 +131,102 @@ def test_saved_when_the_plc_restarts(folder, opened):
     session = opened(*RUN[:6], state(2100, "0300", name="stopped"), hello(B))
     until(lambda: saved_ranges(folder) == [(1000, 2010)])
     assert session.stops()[0]["current"] is False
+
+
+def busy(first_seq: int, scans: range, changes: int, value: int = 0) -> dict:
+    """An events line with this many changes of one byte in each scan. It starts and ends at the value."""
+    seq, items = first_seq, []
+    for scan in scans:
+        for at in range(changes):
+            before, after = (value + 1 if at else value), (value if at == changes - 1 else value + 1)
+            items.append(event(seq, scan, "I", 0, before if at else value, after))
+            seq += 1
+    return events(*items)
+
+
+def busier_after_the_stop(last: int) -> list[dict]:
+    """3 changes in each scan up to the stop at 2000, 12 in each after it, so less time fits into the limit."""
+    return [
+        hello(), events(event(1, 0, "step", 0, 0, 3), event(2, 0, "state", 0, 0, 2)), busy(3, range(1, 2000), 3),
+        state(1999), stop(1, 2000), events(event(6000, 2000, "state", 0, 2, 3)),
+        busy(6001, range(2001, last + 1), 12), state(last, name="stopped"),
+    ]
+
+
+def test_later_save_replaces_the_first_with_more_changes_after_the_stop(folder, opened):
+    session = opened(*busier_after_the_stop(2600)[:5])
+    until(lambda: saved_ranges(folder) == [(1000, 1999)])
+    feed(session, *busier_after_the_stop(2600)[5:])
+    close(session)
+    # 5,000 changes: 1 at the stop, 12 in each of the 333 scans after it (3,996), and of the 3 in each scan before it
+    # the last 1,003, which are those of 1666 to 1999 and one of 1665.
+    assert saved_ranges(folder) == [(1665, 2333)]
+    assert session.stops()[0]["saved"] is True
+
+
+def test_closing_save_replaces_the_first_with_more_changes_after_the_stop(folder, opened):
+    lines = busier_after_the_stop(2450)
+    session = opened(*lines[:5])
+    until(lambda: saved_ranges(folder) == [(1000, 1999)])
+    feed(session, *lines[5:], state(2451, name="stopped"), hello(B))
+    close(session)
+    assert saved_ranges(folder) == [(1665, 2333)]
+
+
+def test_proved_record_replaces_a_longer_one(folder, opened):
+    """The pass of the stop broke off: what is proved ends before what was saved at once."""
+    session = opened(*RUN[:2], state(1890, "0100"), state(1900, "0100"), stop(1, 2000, "0300"))
+    until(lambda: saved_ranges(folder) == [(1000, 1900)])
+    feed(session, hello(B))
+    close(session)
+    assert saved_ranges(folder) == [(1000, 1890)]
+
+
+def test_file_of_an_earlier_run_is_compared_before_trimming(folder, opened):
+    """It was saved at once, and the tool was killed. Now the whole record is there, but not all fits into a file."""
+    session = opened(*busier_after_the_stop(2600)[:5])
+    until(lambda: saved_ranges(folder) == [(1000, 1999)])
+    before = (folder / f"{KEY}.json").read_bytes()
+    session.delete(KEY)
+    close(session)
+    (folder / f"{KEY}.json").write_bytes(before)
+    close(opened(*busier_after_the_stop(2600)))
+    assert saved_ranges(folder) == [(1665, 2333)]
+
+
+def with_strange_numbers(line: dict) -> dict:
+    """What json_out.c writes for names it does not know, and for a program that sets negative times."""
+    line = copy.deepcopy(line)
+    if line["type"] == "hello":
+        line["steps"][0]["limit_us"] = -1
+    elif line["type"] == "stop":
+        line["diag"].update(state=7, in_step_us=-9_223_372_036_854_775,
+                            conds=[{"id": 65535, "kind": 5, "group": 255, "ok": False, "value": "\ufffd"}])
+        line["stats"] = {"scans": 2**64 - 1}
+    return line
+
+
+@pytest.mark.parametrize("only", ["hello", "stop", "all"])
+def test_what_the_plc_can_write_can_be_read_again(folder, opened, only):
+    lines = [with_strange_numbers(line) if only in (line["type"], "all") else line for line in RUN]
+    session = opened(*lines)
+    clip = session.clip(KEY, BEFORE_US, AFTER_US)
+    close(session)
+    assert session.stops()[0]["saved"] is True
+    assert Archive(folder).load() == ([clip], 0)
+
+
+def test_what_could_not_be_read_again_is_not_saved(folder, opened):
+    odd = stop(2, 3020, "0300")
+    odd["diag"]["conds"] = [{"id": 1, "kind": "advance", "group": 0, "ok": "yes", "value": "OFF"}]
+    session = opened(*RUN)
+    until(lambda: session.stops()[0]["saved"])
+    feed(session, odd)
+    until(lambda: session.archive_status()["problem"])
+    assert session.archive_status()["problem"] == (
+        "停止の記録を保存できません：記録の形が正しくありません（bad condition ok）。監視は続けています")
+    assert [each["saved"] for each in session.stops()] == [False, True]
+    assert os.listdir(folder) == [f"{KEY}.json"]
 
 
 def test_saved_when_the_tool_ends(folder, opened):
@@ -466,6 +563,94 @@ def test_disk_full(folder, opened, monkeypatch, name):
     assert set(os.listdir(folder)) == {f"{KEY}.json", f"{A}-2.json"}
 
 
+def test_only_the_newest_are_tried_again(folder, opened, monkeypatch):
+    session = opened(hello(), archive=Archive(folder, max_files=3))
+    with monkeypatch.context() as patch:
+        tried = []
+
+        def full(self, clip):
+            tried.append(clip["stop"]["serial"])
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        patch.setattr(Archive, "save", full)
+        for serial in range(1, 7):
+            feed(session, stop(serial, 10 * serial))
+            until(lambda number=serial: number in tried)
+        tried.clear()
+        feed(session, stop(7, 70))
+        until(lambda: 7 in tried)
+        time.sleep(0.05)
+        assert sorted(tried) == [5, 6, 7]
+
+
+def test_too_large_is_not_tried_again(folder, opened, monkeypatch):
+    session = opened(hello())
+    with monkeypatch.context() as patch:
+        tried = []
+
+        def refuse(self, clip):
+            tried.append(clip["stop"]["serial"])
+            raise OSError(errno.EFBIG, "File too large")
+
+        patch.setattr(Archive, "save", refuse)
+        feed(session, stop(1, 10))
+        until(lambda: session.archive_status()["problem"])
+        assert "次の停止でまた試します" not in session.archive_status()["problem"]
+        feed(session, stop(2, 20))
+        until(lambda: 2 in tried)
+        time.sleep(0.05)
+        assert tried == [1, 2]
+
+
+def test_waiting_saves_are_limited(folder, opened, monkeypatch):
+    """The disk hangs, and the PLC goes on stopping."""
+    release = threading.Event()
+    save, tried = Archive.save, []
+
+    def slow(self, clip):
+        tried.append(clip["stop"]["serial"])
+        release.wait(5)
+        save(self, clip)
+
+    monkeypatch.setattr(Archive, "save", slow)
+    session = opened(hello(), stop(1, 10), archive=Archive(folder, max_files=3))
+    until(lambda: tried == [1])
+    feed(session, *(stop(serial, 10 * serial) for serial in range(2, 8)))
+    release.set()
+    until(lambda: 7 in tried)
+    assert tried == [1, 5, 6, 7]
+
+
+def test_load_problem_goes_away(folder, monkeypatch):
+    Archive(folder).save(small_clip(7))
+    look = Archive.keys
+
+    def refused(self):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Archive, "keys", refused)
+        session = Session(Archive(folder))
+        until(lambda: session.archive_status()["problem"])
+        assert session.archive_status()["problem"] == "保存した停止を読めません：フォルダを使う権限がありません"
+    assert Archive.keys is look
+    feed(session, hello(B), stop(1, 10))
+    until(lambda: session.archive_status()["problem"] is None)
+    until(lambda: keys(session) == [f"{B}-1", f"{A}-7"])
+    close(session)
+
+
+def test_drafts_that_cannot_be_deleted_do_not_matter(folder, opened, monkeypatch):
+    Archive(folder).save(small_clip(7))
+
+    def refused(self):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(Archive, "delete_drafts", refused)
+    session = opened()
+    assert (keys(session), session.archive_status()["problem"]) == ([f"{A}-7"], None)
+
+
 def test_disk_that_hangs(folder, opened, monkeypatch):
     release = threading.Event()
     with monkeypatch.context() as patch:
@@ -600,6 +785,36 @@ def test_delete_while_loading(folder, monkeypatch):
     until(lambda: os.listdir(folder) == [])
     close(session)
     assert session.stops() == []
+
+
+@pytest.mark.parametrize("damaged", [True, False])
+def test_all_that_was_deleted_stays_deleted(folder, monkeypatch, damaged):
+    """Also what was not read yet, and what could not be read."""
+    Archive(folder).save(small_clip(1))
+    if damaged:
+        (folder / f"{KEY}.json").write_text("{")
+    started, release = threading.Event(), threading.Event()
+    look = Archive.keys
+
+    def slow(self):
+        started.set()
+        release.wait(5)
+        return look(self)
+
+    if not damaged:
+        monkeypatch.setattr(Archive, "keys", slow)
+    session = Session(Archive(folder))
+    if damaged:
+        until(lambda: session.archive_status()["damaged"] == 1)
+    else:
+        assert started.wait(5)
+    session.delete_all()
+    release.set()
+    until(lambda: os.listdir(folder) == [])
+    until(lambda: not session.archive_status()["loading"])
+    feed(session, *RUN, state(3010, "0300"))
+    close(session)
+    assert (os.listdir(folder), keys(session), session.deleted()) == ([], [], [KEY])
 
 
 @pytest.mark.parametrize("delete", [lambda session: session.delete(KEY), lambda session: session.delete_all()])

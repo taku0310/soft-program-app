@@ -117,14 +117,16 @@ export function formatDistance(us, cycleUs) {
   return `${(us / 1e6).toFixed(cycleUs % 10_000 === 0 ? 2 : 3)}秒`;
 }
 
-/** The time of day in the browser's zone, with the date if it is not today's. */
+/** The time of day in the browser's zone, with the date if it is not today's, and the year if it is not this one. */
 export function formatTime(ms) {
   const time = new Date(ms);
   const two = (number) => String(number).padStart(2, "0");
   const clock = `${two(time.getHours())}:${two(time.getMinutes())}:${two(time.getSeconds())}` +
     `.${String(time.getMilliseconds()).padStart(3, "0")}`;
-  const today = time.toDateString() === new Date().toDateString();
-  return today ? clock : `${time.getMonth() + 1}/${time.getDate()} ${clock}`;
+  const now = new Date();
+  if (time.toDateString() === now.toDateString()) return clock;
+  const year = time.getFullYear() === now.getFullYear() ? "" : `${time.getFullYear()}/`;
+  return `${year}${time.getMonth() + 1}/${time.getDate()} ${clock}`;
 }
 
 export function formatAge(ms) {

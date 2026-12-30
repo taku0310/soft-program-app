@@ -2,7 +2,6 @@
 """Keeps the record of each stop in a file, so that it outlives the PLC and the tool."""
 
 import errno
-import json
 import os
 import re
 import secrets
@@ -10,19 +9,16 @@ import stat
 import threading
 import time
 import zlib
-from bisect import bisect_right
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from itertools import takewhile
-from operator import itemgetter
 from pathlib import Path
 
-from .timeline import time_of
+from .clips import KEY, check_clip, covered, covers, decode, encode, trim
 
 HOME_VARIABLE = "SOFTPLC_TOOL_HOME"
-KEY = "[0-9a-f]{16}-[0-9]{1,20}"  # the boot and the serial of a stop
 _KEY = re.compile(KEY)
 _FILE = re.compile(rf"({KEY})\.json")
 _DRAFT = re.compile(rf"\.{KEY}\.[0-9a-f]{{8}}\.tmp")
@@ -33,24 +29,6 @@ _FILE_BYTES = 8_000_000  # about 0.3 MB is usual
 _FOLDER_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _WRITE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK  # a pipe would block without the last
-
-_NUMBER_END = 2**53  # the page reads whole numbers exactly only below this
-_SERIAL_END = 10**20
-_BYTE_VALUES = 256
-_IMAGE_BYTES_MAX = 65536
-_EVENT_FIELDS = 8
-_SCAN, _US = 1, 2  # where an event has them
-_BOOT = re.compile("[0-9a-f]{16}")
-_HEX_DIGITS = set("0123456789abcdefABCDEF")
-_STEP = {"id": int, "name": str, "limit_us": int}
-_COND = {"id": int, "name": str, "required": str}
-_CAUSE = {"id": int, "text": str, "recovery": str}
-_HELLO = {"boot": str, "cycle_us": int, "input_bytes": int, "output_bytes": int,
-          "steps": list, "conds": list, "causes": list}
-_STOP = {"scan": int, "mono_us": int, "wall_us": int, "i": str, "q": str, "diag": dict}
-_DIAG = {"state": str, "step": int, "in_step_us": int, "conds": list, "causes": list}
-_COND_VALUE = {"id": int, "kind": str, "group": int, "ok": bool, "value": str}
-_SEGMENT = {"from_scan": int, "to_scan": int, "from_us": int, "to_us": int, "base": dict, "events": list}
 
 
 def archive_folder(equipment_id: str) -> Path:
@@ -64,15 +42,19 @@ class Archive:
     def __init__(self, folder: Path, max_files: int = 200, max_events: int = 5000) -> None:
         self.folder = folder
         self.max_events = max_events
-        self._max_files = max_files
+        self.max_files = max_files
         self._times: dict[str, int | None] = {}  # of the stop in each file that was read or written; None: damaged
 
     def save(self, clip: dict) -> None:
-        """Writes the clip in place of any with the same key, then deletes the oldest stops beyond the limit."""
+        """Writes the clip in place of any with the same key, then deletes the oldest stops beyond the limit.
+
+        ValueError if it could not be read again.
+        """
         name = _file_name(clip["key"])
         data = encode(trim(clip, self.max_events))
         if len(data) > _FILE_BYTES:
             raise OSError(errno.EFBIG, os.strerror(errno.EFBIG))
+        check_clip(decode(data), clip["key"])
         for each in reversed(list(takewhile(lambda path: not os.path.lexists(path),
                                             (self.folder, *self.folder.parents)))):
             each.mkdir(0o700, exist_ok=True)
@@ -120,8 +102,8 @@ class Archive:
     def read(self, key: str) -> dict | None:
         """The clip in a file, or None if it is damaged. FileNotFoundError if there is no file."""
         try:
-            clip = _decode(self._bytes_of(key))
-            _check_clip(clip, key)
+            clip = decode(self._bytes_of(key))
+            check_clip(clip, key)
         except FileNotFoundError:
             raise
         except (OSError, ValueError, RecursionError):
@@ -183,7 +165,7 @@ class Archive:
 
     def _delete_oldest(self) -> None:
         keys = self.keys()
-        if len(keys) <= self._max_files:
+        if len(keys) <= self.max_files:
             return
         for key in keys:
             if key not in self._times:
@@ -191,7 +173,7 @@ class Archive:
                     self.read(key)
         # A damaged one has no time, and is left for someone to look at.
         dated = sorted((self._times[key], key) for key in keys if self._times.get(key) is not None)
-        for _, key in dated[:max(len(dated) - self._max_files, 0)]:
+        for _, key in dated[:max(len(dated) - self.max_files, 0)]:
             self.delete(key)
 
 
@@ -199,161 +181,6 @@ def _file_name(key: str) -> str:
     if not _KEY.fullmatch(key):
         raise ValueError("bad key")
     return f"{key}.json"
-
-
-def encode(clip: dict) -> bytes:
-    return json.dumps(clip, separators=(",", ":")).encode()
-
-
-# --- making a clip smaller ---
-
-
-def trim(clip: dict, max_events: int) -> dict:
-    """The clip with the changes nearest to the stop. What it leaves out is in no segment, so it is not recorded."""
-    events = [event for segment in clip["segments"] for event in segment["events"]]
-    if len(events) <= max_events:
-        return clip
-    stop = clip["stop"]
-    low, high = _nearest(events, stop["scan"], max_events)
-    segments, start = [], 0
-    for segment in clip["segments"]:
-        count = len(segment["events"])
-        low_here, high_here = (min(max(at - start, 0), count) for at in (low, high))
-        segments.append(_part(segment, low_here, high_here, (stop["scan"], stop["mono_us"])))
-        start += count
-    return {**clip, "segments": [segment for segment in segments if segment]}
-
-
-def _nearest(events: list[list], scan: int, count: int) -> tuple[int, int]:
-    """Where the events nearest to the scan begin and end. Those of the scan itself come first."""
-    middle = bisect_right(events, scan, key=itemgetter(_SCAN))
-    low = high = middle
-    while high - low < count:
-        if high == len(events) or (low > 0 and scan - events[low - 1][_SCAN] <= events[high][_SCAN] - scan):
-            low -= 1
-        else:
-            high += 1
-    # Without its last events, a scan would have wrong values. The first ones can go into the base.
-    while middle < high < len(events) and events[high][_SCAN] == events[high - 1][_SCAN]:
-        high -= 1
-    return max(high - count, 0), high
-
-
-def _part(segment: dict, low: int, high: int, stop: tuple[int, int]) -> dict | None:
-    """The segment with only events[low:high], over all scans whose values are still known."""
-    events = segment["events"]
-    part = {**segment, "events": events[low:high]}
-    if low:
-        base = segment["base"]
-        base = {**base, "i": list(base["i"]), "q": list(base["q"])}
-        for _, _, _, kind, offset, _, _, after, *_ in events[:low]:
-            if kind in ("I", "Q"):
-                base[kind.lower()][offset] = after
-            else:
-                base[kind] = after
-        part.update(base=base, from_scan=events[low - 1][_SCAN], from_us=events[low - 1][_US])
-    if high < len(events):
-        last = events[high][_SCAN] - 1
-        if last < part["from_scan"]:
-            return None
-        known = [(part["from_scan"], part["from_us"]), *((event[_SCAN], event[_US]) for event in events[low:high][-1:])]
-        if part["from_scan"] <= stop[0] <= last:
-            known.append(stop)
-        part.update(to_scan=last, to_us=time_of(max(known), (events[high][_SCAN], events[high][_US]), last))
-    return part
-
-
-def covered(clip: dict) -> tuple[int, int]:
-    """How much a clip tells, to compare two of the same stop: scans, then values that are not unknown."""
-    segments = clip["segments"]
-    unknown = sum(base["i"].count(None) + base["q"].count(None) + (base["step"], base["state"]).count(None)
-                  for base in (segment["base"] for segment in segments))
-    return sum(segment["to_scan"] - segment["from_scan"] + 1 for segment in segments), -unknown
-
-
-# --- checking what is in a file ---
-
-
-def _decode(data: bytes) -> object:
-    # The format has no fractions, and the page could not read an infinite number.
-    return json.loads(data.decode(), parse_float=_no_fraction, parse_constant=_no_fraction)
-
-
-def _no_fraction(text: str) -> None:
-    raise ValueError("not a whole number")
-
-
-def _require(good: bool, name: str) -> None:
-    if not good:
-        raise ValueError(f"bad {name}")
-
-
-def _check_fields(value: object, types: dict[str, type], name: str) -> None:
-    _require(type(value) is dict, name)
-    for field, wanted in types.items():
-        found = value.get(field)
-        _require(type(found) is wanted and (wanted is not int or 0 <= found < _NUMBER_END), f"{name} {field}")
-
-
-def _check_clip(clip: object, key: str) -> None:
-    """Raises ValueError for what the tool or the page could not use: anyone can have edited the file."""
-    _check_fields(clip, {"v": int, "key": str, "hello": dict, "stop": dict, "segments": list}, "clip")
-    _require(clip["v"] == 1, "version")
-    hello, stop = clip["hello"], clip["stop"]
-    _check_fields(hello, _HELLO, "hello")
-    sizes = {"I": hello["input_bytes"], "Q": hello["output_bytes"]}
-    _require(max(sizes.values()) <= _IMAGE_BYTES_MAX and hello["cycle_us"] > 0, "hello")
-    for name, types in (("steps", _STEP), ("conds", _COND), ("causes", _CAUSE)):
-        for each in hello[name]:
-            _check_fields(each, types, name)
-    serial = stop.get("serial")
-    _require(type(serial) is int and 0 <= serial < _SERIAL_END, "serial")
-    _require(bool(_BOOT.fullmatch(hello["boot"])) and key == clip["key"] == f"{hello['boot']}-{serial}", "key")
-    _check_stop(stop, sizes)
-    last = (-1, 0)
-    for segment in clip["segments"]:
-        last = _check_segment(segment, sizes, last)
-
-
-def _check_stop(stop: dict, sizes: dict[str, int]) -> None:
-    _check_fields(stop, _STOP, "stop")
-    for kind, text in (("I", stop["i"]), ("Q", stop["q"])):
-        _require(len(text) == 2 * sizes[kind] and set(text) <= _HEX_DIGITS, "stop image")
-    diag = stop["diag"]
-    _check_fields(diag, _DIAG, "diag")
-    for cond in diag["conds"]:
-        _check_fields(cond, _COND_VALUE, "condition")
-    _require(all(type(cause) is int and 0 <= cause < _NUMBER_END for cause in diag["causes"]), "causes")
-
-
-def _check_segment(segment: object, sizes: dict[str, int], last: tuple[int, int]) -> tuple[int, int]:
-    """last is the end of the segment before. Returns the end of this one."""
-    _check_fields(segment, _SEGMENT, "segment")
-    base = segment["base"]
-    for kind in ("I", "Q"):
-        image = base.get(kind.lower())
-        _require(type(image) is list and len(image) == sizes[kind], "base")
-        _require(all(value is None or (type(value) is int and 0 <= value < _BYTE_VALUES) for value in image), "base")
-    for name in ("step", "state"):
-        _require(base.get(name, "") is None or (type(base.get(name)) is int and 0 <= base[name] < _NUMBER_END), "base")
-    scan, us = segment["from_scan"], segment["from_us"]
-    _require(last[0] < scan and last[1] <= us, "order of segments")
-    limits = {("I", offset): _BYTE_VALUES for offset in range(sizes["I"])}
-    limits.update({("Q", offset): _BYTE_VALUES for offset in range(sizes["Q"])})
-    limits.update({("step", 0): _NUMBER_END, ("state", 0): _NUMBER_END})
-    whole = {int}
-    for event in segment["events"]:
-        _require(type(event) is list and len(event) >= _EVENT_FIELDS, "event")
-        seq, at, at_us, kind, offset, size, before, after = event[:_EVENT_FIELDS]
-        # One check for all of them: there can be a million events at the start of the tool.
-        if {type(seq), type(at), type(at_us), type(offset), type(size), type(before), type(after)} != whole \
-                or type(kind) is not str or at < scan or at_us < us \
-                or not (0 <= before < limits.get((kind, offset), 0) and 0 <= after < limits[kind, offset]):
-            raise ValueError("bad event")
-        scan, us = at, at_us
-    end = segment["to_scan"], segment["to_us"]
-    _require(scan <= end[0] and us <= end[1], "end of a segment")
-    return end
 
 
 # --- on a thread of its own ---
@@ -366,6 +193,10 @@ class _Stored:
     item: dict  # for the history
     covers: tuple[int, int]
     packed: bytes
+    own: bool = False  # saved by this run of the tool
+
+    def clip(self) -> dict:
+        return decode(zlib.decompress(self.packed))
 
 
 class Keeper:
@@ -422,12 +253,12 @@ class Keeper:
             stored = self._stored.get(key)
         if stored is None or (clip is not None and covered(clip) >= stored.covers):
             return clip
-        return json.loads(zlib.decompress(stored.packed))
+        return stored.clip()
 
     def save(self, clip: dict) -> None:
         with self._wake:
             if self._archive is not None and clip["key"] not in self._deleted:
-                self._to_save = {**self._failed, **self._to_save, clip["key"]: clip}
+                self._to_save = self._newest({**self._failed, **self._to_save, clip["key"]: clip})
                 self._failed = {}
                 self._wake.notify()
 
@@ -447,7 +278,7 @@ class Keeper:
     def close(self) -> None:
         """Nothing more will come. What is waiting is still saved."""
         with self._wake:
-            self._to_save = {**self._failed, **self._to_save}
+            self._to_save = self._newest({**self._failed, **self._to_save})
             self._failed = {}
             self._closing = True
             self._wake.notify()
@@ -463,6 +294,12 @@ class Keeper:
             for key in keys & waiting.keys():
                 del waiting[key]
         self._wake.notify()
+
+    def _newest(self, clips: dict[str, dict]) -> dict[str, dict]:
+        """No more than there can be files, as nobody knows when the disk works again."""
+        extra = max(len(clips) - self._archive.max_files, 0) if self._archive else 0
+        oldest = sorted(clips, key=lambda key: clips[key]["stop"]["wall_us"])[:extra]
+        return {key: clip for key, clip in clips.items() if key not in oldest}
 
     def _publish(self) -> None:
         shown = (set(self._stored), len(self._damaged), set(self._deleted), dict(self._problems), self._loading)
@@ -524,12 +361,12 @@ class Keeper:
         if self._to_load is None:
             try:
                 self._to_load = self._archive.keys()
-                self._archive.delete_drafts()
             except OSError as error:
                 problem = f"保存した停止を読めません：{_reason(error)}"
+            with suppress(OSError):  # they only take up room
+                self._archive.delete_drafts()
         with self._wake:
-            if problem:
-                self._problems["load"] = problem
+            self._tell("load", problem)
             self._loading = bool(self._to_load)
             self._publish()
 
@@ -541,54 +378,83 @@ class Keeper:
             if stored is None:  # it may not have been loaded yet
                 with suppress(FileNotFoundError):
                     stored = self._read(key)
-            clip = trim(clip, self._archive.max_events)
-            new = self._pack(clip)
-            # The tool may have been opened again when the PLC had already dropped the changes around the stop.
-            if stored is None or (new.covers >= stored.covers and new.packed != stored.packed):
-                self._archive.save(clip)
+            if stored is None or self._replaces(clip, stored):
+                small = trim(clip, self._archive.max_events)
+                new = replace(self._pack(small), own=True)
+                if stored is None or new.packed != stored.packed:
+                    self._archive.save(small)
                 stored = new
             there = set(self._archive.keys())
         except (OSError, ValueError) as error:
-            with self._wake:
-                if key not in self._to_save and key not in self._deleted:
-                    self._failed[key] = clip
-                self._problems["save"] = f"停止の記録を保存できません：{_reason(error)}。監視は続けています。次の停止でまた試します"
-                self._publish()
+            self._not_saved(clip, error)
             return
         with self._wake:
             self._stored[key] = stored
             self._keep_only(there)
             if not self._failed:
-                self._problems.pop("save", None)
+                self._tell("save", None)
+            # The disk works again, so what could not be read at the start may be there now.
+            self._loading = self._loading or "load" in self._problems
+            self._publish()
+
+    def _replaces(self, clip: dict, stored: _Stored) -> bool:
+        """What this run of the tool has saved is always replaced: what comes later is more, or is proved.
+
+        A file of an earlier run may have changes the PLC has dropped since. The clip is not trimmed yet, as
+        there can be so much after the stop that less of what was before it is kept.
+        """
+        return stored.own or covers(clip, stored.clip())
+
+    def _not_saved(self, clip: dict, error: Exception) -> None:
+        # Not what is wrong with the clip itself: that stays so.
+        again = isinstance(error, OSError) and error.errno != errno.EFBIG
+        key = clip["key"]
+        with self._wake:
+            if again and key not in self._to_save and key not in self._deleted:
+                self._failed = self._newest({**self._failed, key: clip})
+            self._tell("save", f"停止の記録を保存できません：{_reason(error)}。監視は続けています"
+                       + ("。次の停止でまた試します" if again else ""))
             self._publish()
 
     def _delete_file(self, key: str) -> None:
-        self._deleted_from_disk(partial(self._archive.delete, key), {key})
-
-    def _delete_files(self) -> None:
-        self._deleted_from_disk(self._archive.delete_all, None)
-
-    def _deleted_from_disk(self, delete: Callable[[], object], keys: set[str] | None) -> None:
-        """Deletes these, or all. What cannot be deleted is shown again, as its file is still there."""
         problem, left = None, set()
         try:
-            delete()
+            self._archive.delete(key)
         except OSError as error:
-            problem = f"停止の記録を消せません：{_reason(error)}"
-            left = self._files_left()
+            problem, left = _cannot_delete(error), self._files_left()
         with self._wake:
-            gone = (self._stored.keys() | self._damaged if keys is None else keys) - left
-            self._keep_only((self._stored.keys() | self._damaged) - gone)
-            self._deleted -= left if keys is None else left & keys
-            if problem:
-                self._problems["delete"] = problem
-            else:
-                self._problems.pop("delete", None)
-            if keys is None:
-                self._to_load = [key for key in left if key not in self._stored and key not in self._damaged]
-                self._loading = bool(self._to_load)
-                self._deleting_all = False
+            self._deleted_from_disk({key}, left, problem)
             self._publish()
+
+    def _delete_files(self) -> None:
+        problem, there, left = None, set(), set()
+        try:
+            there = set(self._archive.keys())
+            self._archive.delete_all()
+        except OSError as error:
+            problem, left = _cannot_delete(error), self._files_left()
+        with self._wake:
+            # Also those that were not read yet or are damaged: the PLC may tell of them again.
+            self._forget(there)
+            self._deleted_from_disk(self._deleted | there, left, problem)
+            if problem is None:
+                self._tell("load", None)
+            self._to_load = [key for key in left if key not in self._stored and key not in self._damaged]
+            self._loading = bool(self._to_load)
+            self._deleting_all = False
+            self._publish()
+
+    def _deleted_from_disk(self, keys: set[str], left: set[str], problem: str | None) -> None:
+        """What is left is shown again, as it could not be deleted."""
+        self._keep_only((self._stored.keys() | self._damaged) - (keys - left))
+        self._deleted -= keys & left
+        self._tell("delete", problem)
+
+    def _tell(self, kind: str, problem: str | None) -> None:
+        if problem is None:
+            self._problems.pop(kind, None)
+        else:
+            self._problems[kind] = problem
 
     def _files_left(self) -> set[str]:
         try:
@@ -609,13 +475,21 @@ class Keeper:
         return _Stored(self._describe(clip["hello"], clip["stop"]), covered(clip), zlib.compress(encode(clip), 1))
 
 
+def _cannot_delete(error: Exception) -> str:
+    return f"停止の記録を消せません：{_reason(error)}"
+
+
 def _reason(error: Exception) -> str:
     """For the user."""
-    number = getattr(error, "errno", None)
+    if not isinstance(error, OSError):
+        return f"記録の形が正しくありません（{error}）"
+    number = error.errno
     if number in (errno.ENOSPC, errno.EDQUOT):
         return "ディスクの空きがありません"
     if number in (errno.EACCES, errno.EPERM, errno.EROFS):
         return "フォルダを使う権限がありません"
     if number in (errno.ENOTDIR, errno.ELOOP):
         return "保存する場所がフォルダではありません（リンクは使えません）"
-    return getattr(error, "strerror", None) or str(error)
+    if number == errno.EFBIG:
+        return "記録が大きすぎます"
+    return error.strerror or str(error)

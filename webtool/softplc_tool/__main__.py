@@ -85,8 +85,9 @@ async def serve(equipment: Equipment, port: int) -> int:
         give_up_at = told_at + SAVE_SECONDS
         return code
     finally:
-        session.close()
+        session.save_unfinished()  # this goes on while the pages are told
         await runner.cleanup()
+        session.close()  # only now can no page delete anything any more
         session.wait_saved(max(give_up_at - loop.time(), 0))
 
 

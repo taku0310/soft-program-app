@@ -721,6 +721,53 @@ def test_stop_of_an_earlier_day_is_opened(tool, page):
     expect(page.locator("#conditions tr[data-unmet]")).to_contain_text("確認")
 
 
+def test_delete_all_waits_for_the_files(tool, page):
+    """While they are being read, nobody can say how many there are."""
+    loading = [True]
+
+    def answer(route):
+        real = route.fetch()
+        told = real.json()
+        told["archive"]["loading"] = loading[0]
+        route.fulfill(response=real, json=told)
+
+    page.route("**/api/stops", answer)
+    tool.plc.begin()
+    tool.plc.stop(41)
+    show(tool, page)
+    expect(page.locator("#history tbody tr")).to_have_count(1)
+    expect(page.locator("#delete-all")).to_be_disabled()
+    loading[0] = False
+    tool.plc.set(diag=RUNNING)
+    tool.plc.stop()
+    expect(page.locator("#delete-all")).to_be_enabled()
+
+
+def test_strange_numbers_of_a_saved_stop(tool, page):
+    """What the PLC writes for names it does not know, and negative times."""
+    tool.plc.begin(hello(steps=[{"id": 2, "name": "確認待ち", "limit_us": -1}]))
+    tool.plc.stop(41, diag={"state": 7, "step": 2, "in_step_us": -500_000,
+                            "conds": [cond(1, "OFF", False, kind=5)], "causes": [1]})
+    tool.plc.set(diag=RUNNING)
+    show(tool, page)
+    expect(page.locator("#history tbody tr")).to_contain_text("保存済み")
+    tool.stop()
+    tool.plc.begin(hello(boot="00000000000000b2"))
+    tool.start()
+    page.reload()
+    expect(page.locator("#title")).to_have_text("運転中：工程「確認待ち」")
+    page.locator("#history tbody tr").click()
+    expect(page.locator("#step-state")).to_have_text("わからない状態（番号 7）")
+    expect(page.locator("#step-time")).to_have_text("不明")
+    expect(page.locator("#step-limit")).to_have_text("なし")
+    expect(page.locator("#replay-conditions tr[data-row]")).to_contain_text("確認")
+    show_monitor(page)
+    expect(page.locator("#title")).to_have_text("工程「確認待ち」で止まりました")
+    expect(page.locator("#limit")).to_be_hidden()
+    expect(page.locator("#conditions tr[data-unmet]")).to_contain_text("確認")
+    expect(page.locator("[data-broken]")).to_have_count(0)
+
+
 def test_files_that_cannot_be_used(tool, page, tool_home):
     """A folder that is a file, and then a damaged file: the history says so, and the Monitor view goes on."""
     tool.plc.begin()

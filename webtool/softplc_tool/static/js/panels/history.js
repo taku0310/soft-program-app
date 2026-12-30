@@ -46,7 +46,8 @@ export function update(store) {
     setText(saved, item.saved ? "保存済み" : "");
     setAttribute(row, "aria-current", item.key === shown ? "true" : null);
   });
-  parts.deleteAll.disabled = !listed.length && !archive?.damaged && !archive?.loading;
+  // Before all files are read, the question could not say how many there are.
+  parts.deleteAll.disabled = Boolean(archive?.loading) || (!listed.length && !archive?.damaged);
   const none = archive?.loading ? "保存した停止を読み込んでいます" : "停止の記録はまだありません";
   setNote(parts.empty, listed.length ? null : none);
 }

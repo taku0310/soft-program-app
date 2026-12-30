@@ -246,7 +246,8 @@ function drawSituation(recording) {
 }
 
 function inStepText(time, limit) {
-  if (!time) return UNKNOWN;
+  // A program can give a negative time, which says nothing.
+  if (!time || time.us < 0) return UNKNOWN;
   return `${time.exact ? "" : "約"}${formatSeconds(time.us, limit)}${time.atLeast ? "以上" : ""}`;
 }
 
