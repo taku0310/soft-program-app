@@ -50,6 +50,7 @@ class _Segment:
     def __init__(self, first: _Point, base: dict[_Key, int | None]) -> None:
         self.first = first
         self.last: _Point | None = None  # None: nothing is known to be complete yet
+        self.proved: _Point | None = None  # up to here no event can be missing, see Timeline._prove
         self.base = base  # before events[0]; None is unknown
         self.events: list[list] = []
         self.last_event: _Point | None = None  # of any kind, also one that is not kept
@@ -149,6 +150,7 @@ class Timeline:
         self._max_events = max_events
         self._seq = 0  # of the newest event
         self._newest: _Sample | None = None
+        self._unreadable = False  # an event since the last good one
         self._marks: deque[_Point] = deque(maxlen=_MARKS)
         # Before event 1 everything is 0. Scan 0 comes just after the start.
         start = (0, whole(hello.get("start_mono_us"), "start_mono_us"))
@@ -161,6 +163,7 @@ class Timeline:
         new connection it also counts events that are here already.
         """
         if not isinstance(items, list):
+            self._unreadable = True
             raise BadLine("bad items")
         problem = None
         for item in items:
@@ -168,6 +171,7 @@ class Timeline:
                 self._add_event(item)
             except BadLine as error:
                 problem = error
+                self._unreadable = True
         self._forget_oldest()
         if self._newest is not None:
             self._segments[-1].take(self._newest)
@@ -179,6 +183,8 @@ class Timeline:
         sample = self._sample(state)
         if self._newest is not None and sample.scan < self._newest.scan:
             return
+        if state.get("type") == "state":
+            self._prove()
         self._newest = sample
         if not self._marks or (sample.scan > self._marks[-1][0] and
                                sample.us >= self._marks[-1][1] + _MARK_SPACING_US):
@@ -224,6 +230,7 @@ class Timeline:
             segment = _Segment(point, self._image(None))
             self._segments.append(segment)
         self._seq = seq
+        self._unreadable = False
         segment.note_event(point)
         if kept:
             segment.append(item)
@@ -243,11 +250,30 @@ class Timeline:
         whole(item[7], "event value", limit)
         return True
 
+    def _prove(self) -> None:
+        """A state line has come: no event is missing up to the state or stop line before it.
+
+        In each pass softplc-watch reads the stops, then the events until there
+        are no more, then the state, and the PLC publishes the events of a scan
+        before its stop and its state. So the events up to a stop are in by the
+        state line of the same pass, those up to a state only by that of the
+        next. Whatever was overwritten shows as a gap before that line.
+        """
+        segment, newest = self._segments[-1], self._newest
+        if newest is None or self._unreadable or segment.last is None:
+            return
+        # Beyond the last scan it disagreed with the events, so something is wrong with them.
+        if segment.first[0] <= newest.scan <= segment.last[0]:
+            segment.proved = (newest.scan, newest.us)
+
     def _end_segment(self) -> None:
         """Ends the newest segment before a gap."""
         segment = self._segments[-1]
         # Of the scan of the last event, some changes may be among the lost.
         end = segment.last_event[0] - 1 if segment.last_event else -1
+        if segment.proved is not None and segment.proved[0] > end:
+            segment.end_at(segment.proved)
+            return
         if end < segment.first[0]:
             self._segments.pop()
             return

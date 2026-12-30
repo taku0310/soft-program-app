@@ -232,3 +232,66 @@ def test_segments_are_json():
         {"from_scan": 100, "to_scan": 100, "from_us": 2_000_000, "to_us": 2_000_000,
          "base": {"i": [None, None], "q": [1], "step": None, "state": None},
          "events": [[500, 100, 2_000_000, "Q", 0, 1, 1, 2]]}]
+
+
+def stop_then_quiet() -> Timeline:
+    """Stops at scan 50, the last event. The state lines after it are of scans 51, 60 and 70."""
+    timeline = Timeline(HELLO)
+    timeline.add_events([event(1, 40, "I", 0, 0, 1), event(2, 40, "state", 0, 0, 2)], 0)
+    timeline.add_state(state(45, i="0100", name="running"))
+    timeline.add_state({**state(50, i="0100", name="stopped"), "type": "stop", "serial": 1})
+    timeline.add_events([event(3, 50, "state", 0, 2, 3)], 0)
+    for scan in (51, 60, 70):
+        timeline.add_state(state(scan, i="0100", name="stopped"))
+    return timeline
+
+
+def test_gap_after_a_quiet_time_keeps_what_was_proved():
+    timeline = stop_then_quiet()
+    timeline.add_events([event(103, 90, "I", 0, 5, 6)], 99)
+    segments = everything(timeline)
+    # The line of scan 70 proves that nothing was missing up to 60, but not up to 70.
+    assert ranges(segments) == [(0, 60), (90, 90)]
+    assert segments[0]["to_us"] == 1_600_000
+    assert [value(segments, scan, "state") for scan in (49, 50, 60, 61)] == [2, 3, 3, "no record"]
+
+
+def test_state_line_just_before_a_gap_is_no_proof():
+    timeline = Timeline(HELLO)
+    timeline.add_events([event(1, 40, "I", 0, 0, 1), event(2, 50, "I", 0, 1, 2)], 0)
+    timeline.add_state(state(60, i="0200"))
+    timeline.add_events([event(103, 80, "I", 0, 5, 6)], 100)
+    assert ranges(everything(timeline)) == [(0, 49), (80, 80)]
+
+
+def test_stop_line_is_proved_by_the_state_line_of_its_pass():
+    timeline = Timeline(HELLO)
+    timeline.add_events([event(1, 40, "state", 0, 0, 2)], 0)
+    timeline.add_state(state(45, name="running"))
+    timeline.add_state({**state(50, name="stopped"), "type": "stop", "serial": 1})
+    timeline.add_events([event(2, 50, "state", 0, 2, 3)], 0)
+    timeline.add_state(state(51, name="stopped"))
+    timeline.add_events([event(103, 80, "I", 0, 5, 6)], 100)
+    assert ranges(everything(timeline)) == [(0, 50), (80, 80)]
+
+
+def test_stop_line_proves_nothing():
+    timeline = Timeline(HELLO)
+    timeline.add_events([event(1, 40, "state", 0, 0, 3)], 0)
+    timeline.add_state(state(45, name="stopped"))
+    # It is written before the events of its pass are read.
+    timeline.add_state({**state(70, name="stopped"), "type": "stop", "serial": 2})
+    timeline.add_events([event(103, 80, "I", 0, 5, 6)], 100)
+    assert ranges(everything(timeline)) == [(0, 39), (80, 80)]
+
+
+def test_no_proof_after_an_unreadable_event():
+    timeline = Timeline(HELLO)
+    timeline.add_events([event(1, 40, "I", 0, 0, 1)], 0)
+    timeline.add_state(state(45, i="0100"))
+    with pytest.raises(BadLine):
+        timeline.add_events([None], 0)
+    for scan in (55, 65, 75):
+        timeline.add_state(state(scan, i="0100"))
+    timeline.add_events([event(3, 80, "I", 0, 5, 6)], 0)
+    assert ranges(everything(timeline)) == [(0, 39), (80, 80)]

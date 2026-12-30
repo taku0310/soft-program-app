@@ -241,3 +241,12 @@ def test_real_output():
     segment, = session.clip(stopped["key"], 10_000_000, 5_000_000)["segments"]
     assert (segment["from_scan"], segment["from_us"], segment["base"]["step"]) == (0, 93_610_939, 0)
     assert [item[0] for item in segment["events"]] == [1, 2, 3, 4]
+
+
+def test_stop_stays_in_the_record_when_the_computer_slept():
+    # The PLC went on while nobody read, and has dropped all it did since.
+    session = fed(*RUN, state(3010, "0300", name="stopped"), hello(), stop(1, 2000, "0300"),
+                  events(event(900, 9000, "I", 0, 7, 8), lost=899), state(9001, "0800"))
+    clip = session.clip(KEY, 10_000_000, 3_600_000_000)
+    assert ranges(clip) == [(1000, 3000), (9000, 9001)]
+    assert ranges(session.clip(KEY, 0, 0)) == [(2000, 2000)]
