@@ -19,10 +19,10 @@
 | 計画 | リポジトリ | 内容 | 書く時期 |
 |---|---|---|---|
 | **1-A（この文書）** | soft-program-app | Macでの確認、診断の記録、登録口、`softplc-watch` | 今 |
-| 1-B | virtual-commissioning | 小型設備の登録、信号名ファイル、Mac用の構成 | Task 1 の結果が出て、1-A がマージされたら |
+| 1-B | virtual-commissioning | 小型設備の登録、信号名ファイル | Task 1 の結果が出て、1-A がマージされたら |
 | 1-C | soft-program-app、最後に virtual-commissioning | ツール（モニタ、リプレイ、設定）、通しの試験 | Task 1 の結果が出て、1-A がマージされたら |
 
-1-B と 1-C は、Task 1 の結果（案1で進めるか、ファイルの置き換え方、Mac用の構成が要るか）で中身が変わる。そのため、先に書かない。1-A は案1でも案2でも同じものが要る。
+1-B と 1-C は、Task 1 の結果（案1で進めるか、ファイルの置き換え方）で中身が変わる。そのため、先に書かない。1-A は案1でも案2でも同じものが要る。
 
 ## Global Constraints
 
@@ -70,29 +70,21 @@
 **Files:**
 - Modify: `docs/superpowers/specs/2026-12-29-web-tool-stage1-design.md`（12章に結果を足す）
 
-- [ ] **Step 1: 今の起動方法を聞く**
+- [x] **Step 1: 今の起動方法を聞く**
 
-ユーザーに、Macで使っている起動コマンドと、パネル（8080番）をMacのブラウザで開けているかを聞く。開けていれば Step 2 の `compose.mac.yml` は作らず、設計書の 6.1 の追加をやめる。
+2026-12-30 に確認した。ユーザーの Mac では、VCリポジトリの一番上で4つのコンテナが動いている。
 
-- [ ] **Step 2: VCリポジトリの一番上で、確認用の構成を作って起動する**
+- compose ファイル: `compose.yml`、`compose.oip.yml`、`compose.mac.yml`。`.env` もすでにある。
+- サービス: `softplc`、`eic202-line1-adapter`（パネル、`127.0.0.1:8080`）、`eic202-line1-service`、`oip-web`（OIPの3D画面、`127.0.0.1:8081`）。
+- 仮想リモートI/Oは、OIPからの書き込みが1秒途切れるとPLCとの接続をやめる。つながるのは、`http://127.0.0.1:8081/` でOIPを実行している間だけ。
 
-すでに `vrio_net` があれば、ネットワークの作成は飛ばす。`.env` があれば上書きせず、`COMPOSE_FILE` の行だけを足す。
+- [x] **Step 2: 確認用の構成を作る → しない**
 
-```bash
-docker network create --subnet 192.168.250.0/24 --gateway 192.168.250.254 vrio_net
-cat > compose.mac.yml <<'EOF'
-services:
-  eic202-line1-adapter:
-    ports:
-      - "127.0.0.1:8080:8080"
-EOF
-echo 'COMPOSE_FILE=compose.yml:compose.mac.yml' >> .env
-docker compose up -d --build
-```
+Mac用の構成がすでにあり、パネルも開けるため。**`compose.mac.yml` と `.env` は、作らない、上書きしない、消さない。** 前の版の手順は、ユーザーの `compose.mac.yml` を上書きし、後片付けで消すものだった。
 
 - [ ] **Step 3: 次の内容を `mac_check.py` として置き、動かす**
 
-途中で代役PLCを2回再起動する。設定ファイルは最後に元へ戻る。
+**OIPを実行したまま動かす。** 止まっていると、代役PLCがつながらない。途中で代役PLCを2回再起動する。設定ファイルは最後に元へ戻る。
 
 ```python
 #!/usr/bin/env python3
@@ -167,8 +159,8 @@ Expected: 4行とも `OK`
 
 - [ ] **Step 4: 後片付けをする**
 
-Run: `rm mac_check.py compose.mac.yml` を実行し、`.env` から `COMPOSE_FILE` の行を消してから `git status --short`
-Expected: 何も出ない
+Run: `rm mac_check.py` を実行してから `git status --short`
+Expected: 動かす前と同じ表示。`compose.mac.yml` と `.env` は消さない
 
 - [ ] **Step 5: 結果を設計書の12章に書き、コミットする**
 
@@ -750,5 +742,5 @@ git commit -m "Document the trace and record why it is observation only"
 | 8.2 入力を再生するための記録 | Task 3 の `test_replay_inputs` |
 | 10章 PLCへの影響、切り離し | Task 4 の計測、Task 6 の `test_stuck_reader_does_not_slow_the_core`、Task 7 の Mac での計測 |
 | 12章 小さな確認 | Task 1、Task 7 の Step 5 |
-| 6章（小型設備、Mac用の構成） | 計画 1-B |
+| 6章（小型設備。6.1 の追加はやめた） | 計画 1-B |
 | 7章〜9章（画面、設定、安全）、10章の残り | 計画 1-C |
