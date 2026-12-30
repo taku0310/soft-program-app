@@ -82,7 +82,7 @@
 
 Mac用の構成がすでにあり、パネルも開けるため。**`compose.mac.yml` と `.env` は、作らない、上書きしない、消さない。** 前の版の手順は、ユーザーの `compose.mac.yml` を上書きし、後片付けで消すものだった。
 
-- [ ] **Step 3: 次の内容を `mac_check.py` として置き、動かす**
+- [x] **Step 3: 次の内容を `mac_check.py` として置き、動かす**
 
 **OIPを実行したまま動かす。** 止まっていると、代役PLCがつながらない。途中で代役PLCを2回再起動する。設定ファイルは最後に元へ戻る。
 
@@ -157,12 +157,12 @@ for name, ok in results.items():
 Run: `python3 mac_check.py`
 Expected: 4行とも `OK`
 
-- [ ] **Step 4: 後片付けをする**
+- [x] **Step 4: 後片付けをする**
 
 Run: `rm mac_check.py` を実行してから `git status --short`
 Expected: 動かす前と同じ表示。`compose.mac.yml` と `.env` は消さない
 
-- [ ] **Step 5: 結果を設計書の12章に書き、コミットする**
+- [x] **Step 5: 結果を設計書の12章に書き、コミットする**
 
 日付、Mac の機種、Docker Desktop の版、4つの結果と測った値を書く。NG があれば次のとおりにする。
 
