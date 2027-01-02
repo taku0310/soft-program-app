@@ -237,21 +237,24 @@ def test_estimated_time(tool, page):
     expect(page.locator("#moment-time")).to_have_text(re.compile("^[^約]*13:42:07.070$"))
 
 
+# Of the recorded scans. The page leaves it out on that day, and the year within that year.
+DATE = r"((2026/)?12/30 )?"
+
+
 def expect_time(page, scan: int, time: str) -> None:
-    """The text without the date, which is there unless the test runs on that day."""
     go_to(page, scan)
     expect(page.locator("#moment-time")).to_have_text(re.compile(rf"^{time}$"))
 
 
 def expect_both_sides_of_the_sleep(page) -> None:
-    expect_time(page, 17, r"(12/30 )?13:42:07\.070")
-    expect_time(page, 41, r"(12/30 )?13:42:07\.310")
-    expect_time(page, 45, r"約(12/30 )?13:42:07\.350")
+    expect_time(page, 17, rf"{DATE}13:42:07\.070")
+    expect_time(page, 41, rf"{DATE}13:42:07\.310")
+    expect_time(page, 45, rf"約{DATE}13:42:07\.350")
     expect_time(page, 60, "時刻は不明")
     expect(page.locator("#moment")).to_have_text("停止の 約0.19秒後")
-    expect_time(page, 72, r"(12/30 )?15:42:07\.620")
+    expect_time(page, 72, rf"{DATE}15:42:07\.620")
     expect(page.locator("#moment")).to_have_text("停止の 0.31秒後")
-    expect_time(page, 80, r"約(12/30 )?15:42:07\.700")
+    expect_time(page, 80, rf"約{DATE}15:42:07\.700")
 
 
 def test_time_of_day_after_a_sleep(tool, page):
@@ -288,8 +291,8 @@ def test_time_of_day_after_a_sleep_without_a_stop(tool, page):
     tool.plc.tick(20)
     show(tool, page, run=False)
     mode(page, "リプレイ").click()
-    expect_time(page, 40, r"約?(12/30 )?15:42:07\.300")
-    expect_time(page, 10, r"約(12/30 )?13:42:07\.000")
+    expect_time(page, 40, rf"約?{DATE}15:42:07\.300")
+    expect_time(page, 10, rf"約{DATE}13:42:07\.000")
     expect_time(page, 30, "時刻は不明")
 
 
