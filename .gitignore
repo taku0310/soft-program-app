@@ -5,3 +5,8 @@ cmake-build-*/
 *.a
 compile_commands.json
 .cache/
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/

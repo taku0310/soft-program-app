@@ -16,3 +16,4 @@ and — as importantly — what each one rules out.
 | [0009](0009-timeout-threshold-from-measurement.md) | The failsafe trigger: measured, and changed from a count to a duration | accepted |
 | [0010](0010-single-container-role-switch.md) | One container, one role, switched by configuration | accepted |
 | [0011](0011-trace-is-observation-only.md) | The scan trace is for observation only, off by default | accepted |
+| [0012](0012-the-tool-only-looks.md) | The browser tool runs outside the PLC and only looks | accepted |

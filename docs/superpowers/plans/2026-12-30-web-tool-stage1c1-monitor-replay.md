@@ -143,7 +143,7 @@ signals = "signals.json"           # 省略できる。省略すると番地だ�
 - `service` は `[A-Za-z0-9][A-Za-z0-9_.-]*` だけを通す（`-` で始まる名前がオプションとして読まれないようにする）。
 - `signals.json` は 1-B の形（`version` 1、`input_bytes`、`output_bytes`、`signals[]` の `area`、`byte`、`bit`、`name`、`desc`）。知らないキーは無視する。壊れていてもツールは起動し、番地だけで出して理由を示す。
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 | 試験 | 確かめること |
 |---|---|
@@ -156,26 +156,26 @@ signals = "signals.json"           # 省略できる。省略すると番地だ�
 | `test_signals_mismatch` | `hello` の `input_bytes` が4なら、文に `3` と `4` が入る |
 | `test_broken_signals` | JSONでないファイルで `EquipmentError` |
 
-- [ ] **Step 2: 失敗を確かめる**
+- [x] **Step 2: 失敗を確かめる**
 
 Run: `python3 -m venv .venv && .venv/bin/pip install -e 'webtool[dev]' && .venv/bin/pytest webtool`
 Expected: `softplc_tool.equipment` がなく FAIL
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 `tomllib` を使う。`[dev]` は `pytest`、`pytest-asyncio`、`playwright==1.66.1`、`ruff==0.17.8`（どちらもVCリポジトリと同じ版）。`ruff` の規則と上限は VCリポジトリの `ruff.toml` と同じにする。`pytest` の印（marker）を2つ登録する: `plc`（ビルドした `softplc` が要る。フォルダは環境変数 `SOFTPLC_BUILD_DIR`。ないときは飛ばさず失敗にする）と `docker`。既定は `-m "not plc and not docker"`。
 
-- [ ] **Step 4: CI に `webtool` のジョブを足す**
+- [x] **Step 4: CI に `webtool` のジョブを足す**
 
 `ubuntu-latest` と `macos-latest` の両方で、Python 3.12 を入れ、`pip install -e 'webtool[dev]'`、`ruff check webtool`、`playwright install chromium`（Ubuntuだけ `--with-deps`）、`pytest webtool` を動かす。
 
-- [ ] **Step 5: 片付け**
+- [x] **Step 5: 片付け**
 
 `tests/test_proc.c` の `start_process()` にある `if (o->in_fd > 0) dup2(o->in_fd, STDIN_FILENO);` を消し、戻り値を調べている前の行を残す。
 Run: `cmake -S . -B build -DSOFTPLC_WITH_OPENER=OFF -DSOFTPLC_WERROR=ON && cmake --build build -j && ctest --test-dir build -R 'softplc_watch|trace_runtime' --output-on-failure`
 Expected: PASS
 
-- [ ] **Step 6: 試験を通し、コミットする**
+- [x] **Step 6: 試験を通し、コミットする**
 
 Run: `.venv/bin/ruff check webtool && .venv/bin/pytest webtool`
 Expected: PASS
@@ -184,6 +184,10 @@ Expected: PASS
 git add webtool .github .gitignore tests/test_proc.c
 git commit -m "Read what a tool needs to know about a machine"
 ```
+
+**計画からの変更**
+
+- `webtool/tests/conftest.py` を足した。`plc` の印の「ビルドのフォルダがないときは飛ばさず失敗にする」は、印の登録だけではできないため。
 
 ---
 
@@ -239,7 +243,7 @@ class Watcher:
 
 `tests/fake_docker.py` は、試験のフォルダに `docker` という名前で置き、`PATH` の先頭に入れる。フォルダの `scenario.json`（`container`、`watch`: `lines` / `missing` / `real` / `hang`、`daemon`: `up` / `down`）を呼ばれるたびに読み、上の表の終了コードと標準エラーをそのまま返す。`lines` は `lines.jsonl` を流し、`#sleep 0.1` の行で待つ。流し終えたら、標準入力が閉じるまで待つ。呼ばれた引数は `calls.jsonl` に残す。`real` は Task 7 で使う。
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 | 試験 | 確かめること |
 |---|---|
@@ -252,15 +256,28 @@ class Watcher:
 | `test_comes_back` | `stopped` から `container` を `running` に変えると、3秒以内に `live` |
 | `test_ends_with_the_tool` | `run()` を取り消すと、2秒以内に偽のプロセスが終わる |
 
-- [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'docker or watcher'`。Expected: モジュールがなく FAIL
-- [ ] **Step 3: 実装する。** 理由を決める部分は、終了コード、標準エラー、`ps` の結果を受け取る純粋な関数 `explain_exit(code: int, stderr: str, error_reason: str | None, container: str | None) -> Connection` に分ける
-- [ ] **Step 4: 試験を通す** — Run: `.venv/bin/pytest webtool -k 'docker or watcher'`。Expected: PASS
-- [ ] **Step 5: コミット**
+- [x] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'docker or watcher'`。Expected: モジュールがなく FAIL
+- [x] **Step 3: 実装する。** 理由を決める部分は、終了コード、標準エラー、`ps` の結果を受け取る純粋な関数 `explain_exit(code: int, stderr: str, error_reason: str | None, container: str | None) -> Connection` に分ける
+- [x] **Step 4: 試験を通す** — Run: `.venv/bin/pytest webtool -k 'docker or watcher'`。Expected: PASS
+- [x] **Step 5: コミット**
 
 ```bash
 git add webtool
 git commit -m "Keep softplc-watch running and say why when it is not"
 ```
+
+**計画からの変更:**
+
+- 黙ったときのやり直しを広げた。1行も書かない `exec` は10秒で終わらせる。5秒の無音は、最後の行が `state` のときだけでなく、`waiting` と `stalled` 以外のすべてで適用する（`hello` や `events` のあとに黙るのも、`state` と同じく異常なため）。
+- 表にない終わり方（終了コード0を含む）は `connecting` とし、標準エラーを `detail` に入れる。
+- `docker` は自分のプロセスグループで動かし、強制終了はグループごと行う（`docker` が子として動かす compose のプラグインを残さないため）。
+- `explain_exit` は引数にサービス名がないので、コマンドに `<service>` と書いて返し、`Watcher` が置き換える。
+- `"v"` が 1 でない行が来たら、`live` にせず `incompatible`（表と同じ文とコマンド）にする。その `exec` が終わるまで `live` や `stalled` に戻さない。行は `on_line` に渡す。
+- `ps -a` の結果はすべてのコンテナを見る。`docker compose run` が残した一時コンテナ（`Labels` の `com.docker.compose.oneoff=True`）は除き、`running`、次に `restarting` を優先する。
+- `ps` が失敗したときの `detail` は `ps` のエラーとし、`exec` の標準エラーがあれば後ろに足す。
+- `exec` が終わった（無音で打ち切る場合を含む）とき、直前が `live` か `stalled` なら、終了処理と `ps` を待たずに `connecting` を知らせ、理由がわかったら置き換える。
+- `waiting` と `stalled` のあとの無音は、60秒までにした（決まり「黙るのが正しいので待つ」の変更）。つながりが切れたことに気づけないと、ツールを起動し直すまで戻らないため。60秒たったら `exec` をやり直す。出ている文は、次の `exec` が別のことを言うまで変えない。このため、`stalled` のあとは `state` の行が来るまで `live` にしない（やり直すと `hello` や停止の行が先に来るため）。
+- 本物の Docker 29.10.2 では、終了コード127の文は標準エラーではなく標準出力に出る。偽の `docker` も合わせた（判定は終了コードだけなので変わらない）。
 
 ---
 
@@ -318,7 +335,7 @@ class Session:
 - `hello` の `settings` と `devices` は clip に入れない。
 - 知らない `type` と、`v` が1でない行は捨て、1回だけログに出す。
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 | 試験 | 確かめること |
 |---|---|
@@ -333,15 +350,31 @@ class Session:
 | `test_restart_starts_a_new_run` | `boot` が変わると、前の停止は残り、新しいPLCのイベントが混ざらない |
 | `test_clip_has_no_settings` | clip のJSONに `settings` と `SOFTPLC_` がない |
 
-- [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'timeline or session'`。Expected: モジュールがなく FAIL
-- [ ] **Step 3: 実装する**
-- [ ] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
-- [ ] **Step 5: コミット**
+- [x] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'timeline or session'`。Expected: モジュールがなく FAIL
+- [x] **Step 3: 実装する**
+- [x] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
+- [x] **Step 5: コミット**
 
 ```bash
 git add webtool
 git commit -m "Rebuild any recorded scan from the changes"
 ```
+
+**計画からの変更:**
+
+- 記録の切れ目は、行の `lost` ではなく、イベントの通し番号の飛びで見つける。つなぎ直したあとの `lost` は、ツールがすでに持っているイベントも数えるため。続けて読んでいる間は、どちらでも同じになる。
+- `state` か `stop` の行が、まだ届いていない変化を示しているとき（値がイベントから復元したものと合わないとき）は、そのイベントが届くまで、区間をその行のスキャンまで延ばさない。延ばすと、古い値を正しい値のように見せるため。
+- 取りこぼしの前の区間は、「最後に受け取ったイベントの1つ前のスキャン」と「取りこぼしがないと確かめられた最後のスキャン」の、遅いほうまでにした（決まり3の変更）。停止したままPCがスリープしたときも、停止のスキャンとその後を見られるようにするため。`softplc-watch` は1回の読み取りで、停止、イベント（なくなるまで）、`state` の順に読む。このため、`stop` の行は同じ回の `state` の行で、`state` の行は次の回の `state` の行で、そこまでのイベントがそろったと言える。取りこぼしの直前の `state` の行だけでは、値が合っていても、確かめたことにしない。
+- PLCが入れ替わって前の記録を固定するときも、同じ決まりで終わりを決める。届いていないイベントがあると、固定した clip に誤った値が残り続けるため。今つながっているPLCの記録は、これまでどおり最後の `state` まで出す。`stalled` の行は、`state` の代わりに同じ順番で書かれるので、`state` の行と同じく、そろったことの確かめに使う（`waiting` は使わない）。
+- 読めないイベントのあとは、次の正しいイベントが届くまで、`state` の行で区間を延ばさず、わからない値も埋めない。
+- 停止した工程の番号が0のときは「工程なし」と出す。
+- 使えない `hello` が来たら、前のPLCの記録をそこで固定し、次の正しい `hello` まで行を捨てる。どのPLCの行かわからず、混ざるおそれがあるため。
+- clip に、省略できる `"clock": [[mono_us, wall_us], …]`（時刻の順）を足した。PCのスリープや時計合わせで、時刻と `mono_us` の差が1秒より大きく動いたときだけ付く。動く前の最後の行と、動いたあとの最初の行を残す（`clock.py`。1,000点まで）。となり合う2点の差が1秒より大きければ、その間の時刻はわからない。1秒以下ならゆっくりしたずれとして、間をならす。最初の点より前の時刻はわからない。
+- `hello` の `start_mono_us` と `start_wall_us` も、最初の点として使う。ツールを開く前のスリープに気づくため。このため、スリープのあとにツールを開くと、最初に届いた行より前は「時刻は不明」になる。
+- `Session.standing` を足した。PLCが今止まっている停止の `key`。続けて読んでいるPLCの最も新しい停止で、そのあとに `state` の行かイベントが「停止」以外を示していなければ、それになる。`state` が停止でも、その停止の行がまだ来ていなければ `None`。`state` の行が1つもないときも `None`。
+- `state` の行の `wall_us` も検査する。
+- 試験の材料（`test_session.py`）の時刻を、`mono_us` と同じ速さで進むように直した。それまでは、1スキャンで1マイクロ秒しか進まず、時計が動き続けているのと同じだった。
+- `webtool/tests/data/watch.jsonl`（本物の `softplc-watch` の出力）を試験の材料に足した。
 
 ---
 
@@ -375,7 +408,7 @@ git commit -m "Rebuild any recorded scan from the changes"
 - 送る先が詰まったWebSocketは、2秒で切る。ほかの画面を待たせない。
 - 起動すると `http://127.0.0.1:8100/` を標準出力に出す。ポートが使われていれば、`--port` を勧める文を出して終了コード1。設備フォルダの誤りは、文を出して終了コード2。Ctrl+C で、2秒以内に `softplc-watch` を残さず終わる。
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 | 試験 | 確かめること |
 |---|---|
@@ -390,15 +423,27 @@ git commit -m "Rebuild any recorded scan from the changes"
 | `test_static_stays_inside` | `/static/../server.py` と `/static/%2e%2e/server.py` は404 |
 | `test_port_in_use`、`test_ctrl_c` | 上の終了コードと、偽の `softplc-watch` が残らないこと |
 
-- [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k server`。Expected: FAIL
-- [ ] **Step 3: 実装する**
-- [ ] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
-- [ ] **Step 5: コミット**
+- [x] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k server`。Expected: FAIL
+- [x] **Step 3: 実装する**
+- [x] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
+- [x] **Step 5: コミット**
 
 ```bash
 git add webtool
 git commit -m "Serve the session to a browser on this computer"
 ```
+
+計画からの変更（Task 4）:
+
+- `softplc-watch` を動かし続ける処理が例外で終わったら、古い値を出し続けないように、記録を残して終了コード1で終わる。`SIGTERM` でも `Ctrl+C` と同じく終わる。
+- 信号名ファイルは `GET /api/machine` のたびに読み直す。作り直したあと、ツールを起動し直さなくてよい。
+- 変える口はまだないので、`test_every_changing_route_checks_origin` は試験の中で POST の口を足して確かめる。
+- 読まなくなった画面は、送信の時間切れ(2秒)だけでは切れない。送信が詰まるのは、約2.9MBたまってからである。2秒ごとの ping を足し、応答がなければ約3秒で切る。送信の時間切れも残す。
+- `GET /api/machine` の `signals` は、PLCと大きさが違っても空にしない。信号名ファイルの大きさを `signals_sizes`（`{"input_bytes","output_bytes"}`。読めなければ `null`）で送り、画面が、今の値なら今のPLCと、記録ならその記録と比べて、違えば名前を使わない。PLCが動いていないときや、別のPLCが動いているときも、記録の信号名を出すため。`signals_problem` は、これまでどおり今のPLCと合わない理由。
+- `/ws` に `"standing"`（今の停止の `key` か `null`）を足した。
+- 画面のアイコン `static/icon.svg` を足した。
+- `SIGHUP`(端末の窓を閉じた)でも `Ctrl+C` と同じく終わる。
+- `--port` は 1024〜65535 にする。80 などでは、ブラウザが `Host` と `Origin` のポートを省くので、すべて403になる。
 
 ---
 
@@ -438,7 +483,7 @@ git commit -m "Serve the session to a browser on this computer"
 
 名前や値は `textContent` で入れる。`innerHTML` を使わない。操作はすべてキーボードでもできるようにし、ボタンと入力に名前を付ける。
 
-- [ ] **Step 1: 失敗する試験を書く** — 偽の Docker でツールを起動し、Chromium で開く。環境変数 `SOFTPLC_TOOL_CHROMIUM` があれば、その実行ファイルを使う
+- [x] **Step 1: 失敗する試験を書く** — 偽の Docker でツールを起動し、Chromium で開く。環境変数 `SOFTPLC_TOOL_CHROMIUM` があれば、その実行ファイルを使う
 
 | 試験 | 確かめること |
 |---|---|
@@ -460,15 +505,30 @@ git commit -m "Serve the session to a browser on this computer"
 | `test_layout_1024` | 1024×768 で、`document.documentElement.scrollWidth` が1024以下。一番下の帯が見えている |
 | `test_keyboard` | Tab と Enter だけで、停止の履歴の2件目を開ける |
 
-- [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k page_monitor`。Expected: FAIL
-- [ ] **Step 3: 実装する**
-- [ ] **Step 4: 試験を通し、画面の画像を見る** — Run: 同じ。Expected: PASS。停止中、運転中、更新が止まった画面を1440×900 で撮り、見本と並べて配置を比べる
-- [ ] **Step 5: コミット**
+- [x] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k page_monitor`。Expected: FAIL
+- [x] **Step 3: 実装する**
+- [x] **Step 4: 試験を通し、画面の画像を見る** — Run: 同じ。Expected: PASS。停止中、運転中、更新が止まった画面を1440×900 で撮り、見本と並べて配置を比べる
+- [x] **Step 5: コミット**
 
 ```bash
 git add webtool
 git commit -m "Show why the PLC stopped and what it is waiting for"
 ```
+
+計画からの変更（Task 5）:
+
+- `js/dom.js` を足した。文字を `textContent` だけで入れる処理と、変わったところだけを書き換える処理を、画面と部品で共用するため。
+- `matchConditions(stop, state, conds)` に、条件の定義（`hello.conds`）を渡す引数を足した。`stop` と `state` の行には、条件の名前と「必要」の値がないため。返す値には `name` と `kind` も入れ、`atStop` と `now` は `{value, ok}`（今がなければ `null`）にした。
+- `trust` の返す値に `answering` を足した。通信プロセスが応答していないときは、接続状態のバイトが固まっているので、一番下に接続数を出さず「応答なし」と出す。
+- 組のうち1つでも成立していれば、その組のほかの条件には「未成立」の文字だけを付け、赤くせず、下に置く。止まった原因ではないため。組の見出しは「次のどれか1つ」のあとに「（成立）」か「（未成立）」を付ける。
+- 入力の値が信用できない間は、条件の「今」もすべて灰色にする（値の文字は残す）。どの条件が入力から決まるかは、プログラムにしかわからないため。
+- 今の停止の行を履歴で選んでも、「過去の停止」には移らず、今の表示のままにする。「今の値に戻る」も出さない。
+- 画面の一部の処理が失敗しても、ほかの部分は描き続ける。失敗した部分に残った値は灰色にする。「更新が止まっています」は最初に描く。
+- 今の停止は、`/ws` の `standing` だけで決める。`state` が停止で `standing` がまだないときは、`state` の行の工程、原因、条件の「今」だけを出し、「止まった瞬間の記録はまだありません」と書く。この条件は赤くしない。止まった原因とは限らないため。
+- 更新が止まっているときは、「今の停止」「今の状態」ではなく「最後に届いた状態」と出す。
+- リプレイのモードとツリーの項目は、まだ働かないので出さない。Task 6 で足す。それまで、停止の履歴を選ぶとモニタに「過去の停止」として出し、「今の値に戻る」で戻る。
+- 接続の文、「更新が止まっています」、「入力の値は信用できない」は、どの画面でも出るように、中央の画面の外（`statusbar.js`）で出す。
+- 試験の偽の `docker` に `#follow`（あとから足した行も流す）を、`conftest.py` にツールと Chromium を起動する部品を足した。
 
 ---
 
@@ -493,7 +553,7 @@ git commit -m "Show why the PLC stopped and what it is waiting for"
 - 画面の上に「リプレイ中」と時点（「停止の 1.23秒前」と時刻）を常に出し、登録モニタの見出しも「登録モニタ（リプレイ中 …）」にして色を変える。「今の値に戻る」でモニタに戻る。リプレイ中に届いた今の値で、登録モニタを書き換えない。新しい停止が起きたら、画面は動かさず、上に「新しい停止があります」と出す。
 - 帯は `requestAnimationFrame` の中で描き、1画面に要素を作りすぎない: 1つの信号につき、画面の1px に満たない変化はまとめて1本にする。
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 | 試験 | 確かめること |
 |---|---|
@@ -508,15 +568,33 @@ git commit -m "Show why the PLC stopped and what it is waiting for"
 | `test_many_events` | 100,000件の記録を開くのに3秒以内、「次の変化」1回が100ミリ秒以内 |
 | `test_keyboard_slider` | 左右の矢印キーで1スキャンずつ動く |
 
-- [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k page_replay`。Expected: FAIL
-- [ ] **Step 3: 実装する**
-- [ ] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
-- [ ] **Step 5: コミット**
+- [x] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k page_replay`。Expected: FAIL
+- [x] **Step 3: 実装する**
+- [x] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
+- [x] **Step 5: コミット**
 
 ```bash
 git add webtool
 git commit -m "Look back at the scans around a stop"
 ```
+
+計画からの変更（Task 6）:
+
+- `js/recording.js` を足した。記録の読み込み、範囲を広げる処理、見ている時点を、画面（`replay.js`）と登録モニタが同じものを使うため。`app.js` の `store.recording` に置く。
+- `imageAt` は、記録の区間だけを見る。停止のスキャンの値は `imageOfStop(stop)` で停止の行から出す。停止のスキャンの記録が失われていても、止まった瞬間の値を出せるようにするため。その場合は「停止の記録のもの」と断る。
+- 履歴の行は、今の停止も含めて、リプレイを開く。そのあと「モニタ」を押すと、同じ停止を「過去の停止」として出す。それが今の停止なら、今の表示になり、PLCが動き出せばそれに付いていく。「リプレイ」を押すと、選んだ停止の、見ていた時点に戻る。「今の値に戻る」で選択を消す。
+- 停止を選んでいないときの「リプレイ」は、直近15秒を出す（`/api/recent`）。離れた時間は「最新の記録の ○秒前」と書く。
+- 「範囲を広げる」は、広げても始まりが変わらなければ、変わるまで次の範囲を聞く。記録の抜けた所に範囲の端があると、その前に記録が残っていても始まりが変わらないため。1時間まで聞いて変わらなければ「ここより前の記録はありません」と出す。
+- 停止の直後に開いたときは、停止の5秒後までの記録がそろうまで、1秒ごとに読み直す。見ている時点は動かさない。答えが8回続けて増えなければやめる（失敗は数えない）。それまで、まだ来ていない所は「記録なし」でなく「読込中」と出す。
+- 工程の帯には状態も出す（「停止中（工程名）」「接続待ち」）。止まったあとも工程が続いているように見えるのを避けるため。番地だけの信号は、バイトの値を帯の中に文字で出す。
+- 1pxに満たない変化をまとめた所は、薄い色にし、帯の下に説明を置く。1スキャンのOFFが、続いたONに見えるのを避けるため。
+- つまみは帯の真上に置いた（見本では信号名の上まで伸びている）。つまみと縦線の位置をそろえるため。
+- 登録モニタの信号名は、記録と信号名ファイルの入力・出力のバイト数が同じときだけ使う（はじめは今のPLCと比べていた。最後のレビューで直した）。違えば番地だけで出し、理由を書く。
+- 時刻は clip の `clock` から出す（`model.js` の `timeOfDay`）。わからない所は「時刻は不明」。`clock` がなければ、停止の行の時刻から数える。「停止の ○秒前」はPLCの時計のまま。
+- リプレイ中は、「入力の値は信用できない」を「今の入力の値は信用できない」と書く。見ている記録のことと取り違えないようにするため。
+- 工程に入った時点が記録の外にあるときは、「約○秒以上」と出す。
+- 止まっている間の「工程に入ってから」は、止まった時点までの時間にし、見出しに「（止まった時点）」と付ける。同じ工程のまま動き出したあとは「不明」と出す。時間をいつから数え直したかが、記録からはわからないため。
+- 試験の材料（`scenarios.py`）に、変化が失われたことを表す `lose` を足した。Task 5 の試験は、履歴を選ぶとリプレイが開くことに合わせ、「モニタ」を押す手順を足した。
 
 ---
 
@@ -552,7 +630,7 @@ class Archive:
 - 同じ停止がPLCからもう一度届いても、履歴では1件にする。画面で消した停止は、ツールを閉じるまで保存し直さない。
 - 保存できなければ、履歴の上に理由を出し、監視は続ける。次の停止でまた試す。
 
-- [ ] **Step 1: 失敗する試験を書く**
+- [x] **Step 1: 失敗する試験を書く**
 
 | 試験 | 確かめること |
 |---|---|
@@ -567,15 +645,33 @@ class Archive:
 | `test_no_settings_in_the_file` | ファイルに `SOFTPLC_` がない |
 | `test_history_buttons`（画面） | 「保存済み」が出る。1件消す、すべて消す、のどちらも確認が出て、「キャンセル」では消えない |
 
-- [ ] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'archive or history_buttons'`。Expected: FAIL
-- [ ] **Step 3: 実装する**
-- [ ] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
-- [ ] **Step 5: コミット**
+- [x] **Step 2: 失敗を確かめる** — Run: `.venv/bin/pytest webtool -k 'archive or history_buttons'`。Expected: FAIL
+- [x] **Step 3: 実装する**
+- [x] **Step 4: 試験を通す** — Run: 同じ。Expected: PASS
+- [x] **Step 5: コミット**
 
 ```bash
 git add webtool
 git commit -m "Keep the record of a stop after the PLC restarts"
 ```
+
+計画からの変更（Task S）:
+
+- `Archive` に `keys()` と `read(key)` を足した。`load()` は200件の変化をすべてメモリに広げる（1件5,000変化で約250MB）。ツールの中では1件ずつ読み、圧縮して持つ（約16MB）。読み込みは約2秒かかるが、別のスレッドで行い、終わった分から履歴に出す。
+- `clips.py` を足した。記録の形の検査、変化を減らす処理、2つの記録の比較を置く。ファイルには触らない。`archive.py` が長くなりすぎるため、レビューで分けた。
+- 同じ `archive.py` に `Keeper` を置いた。別のスレッドで保存、読み込み、削除を順に行う。`Session` はこれを通して使う。
+- 停止の5秒後の `state` で保存したあと、次の `state` でもう一度だけ比べ、変わっていれば書き直す。最後の約0.1秒に抜けた変化がないことは、次の `state` が来て初めてわかるため。ツールを閉じるときは、5秒たっていない停止も、そこまでの分を保存する。
+- 前にツールを開いていたときのファイルは、その範囲を含まない記録では置き換えない（PLCが古い変化を捨てたあとにツールを開き直した場合）。比べるのは変化を減らす前の範囲。今回ツールを開いてから保存したものは、いつも新しいほうで置き換える。
+- 記録のPLCとファイルのPLCとで、入力か出力のバイト数が違えば、比べずに置き換える。
+- ファイルにも `clock` を残し、読むときに検査する。ツールを開き直したあとの記録は、ファイルが知っている時刻を引き継ぐ（置き換えるときも、画面に出すときも）。開き直したツールは、停止の前後の行を聞いていないため。
+- 保存する前に、読むときと同じ検査をする。読めない形なら保存せず、理由を出す。
+- 10秒前から5秒後までを聞かれたら、ファイルとPLCの記録のうち、長いほうを返す。
+- `GET /api/stops` に、頼まれた項目のほか、項目ごとの `"deleted"`、全体の `"deleted"`（消した停止の番号）、`archive.loading` を足した。`/ws` に `"saved"`（保存の状態が変わると進む番号）を足した。`"stops"` の番号と分けたのは、保存が終わるたびに、今の停止の表示が読み込み中に戻るのを避けるため。
+- 消しても、PLCが今まさに止まっている停止は、モニタの表示に要るので `"deleted": true` を付けて送り、画面が履歴から外す。消した停止をリプレイや「過去の停止」で開いていたら、今の表示に戻る。別のウィンドウで消したときも同じ。
+- 消せなかった停止は、ファイルが残っているので、理由を出して履歴に戻す。
+- 履歴の順は、つながっているPLCの停止を先にし、ほかは時刻の新しい順にした。PLCの時計が戻っていても、今の停止が先頭に来るようにするため。
+- `timeline.py` の `_time_of` を `time_of` に変えた（変化を減らすときに同じ計算を使うため）。
+- Task 6 の残りを直した。記録の抜けた所のあと、最後まで OFF の信号で、抜けた所が「読込中」と出ていた。
 
 ---
 
@@ -587,7 +683,7 @@ git commit -m "Keep the record of a stop after the PLC restarts"
 
 `toggle.c` は、43スキャンごとに `%QB0` を1増やすだけのプログラム（周期10ミリ秒なら430ミリ秒ごとで、ツールの200ミリ秒の周期とそろわない）。
 
-- [ ] **Step 1: 本物のPLCの試験を書く** — 偽の Docker の `real` が、`SOFTPLC_BUILD_DIR` の `softplc-watch` を動かす
+- [x] **Step 1: 本物のPLCの試験を書く** — 偽の Docker の `real` が、`SOFTPLC_BUILD_DIR` の `softplc-watch` を動かす
 
 | 試験 | 確かめること |
 |---|---|
@@ -596,23 +692,34 @@ git commit -m "Keep the record of a stop after the PLC restarts"
 | `test_replay_matches_the_plc` | 周期1ミリ秒で5秒動かし、届いたすべての `state` のスキャンで、復元した値が `state` の行と一致する |
 | `test_tool_does_not_disturb_the_plc` | ツールを `SIGSTOP` で3秒固め、`SIGKILL` する間、`scan` が進み続け、`overruns` が、同時に動かした比べる相手のPLCより増えない（1-A の試験と同じく10回までやり直す） |
 
-- [ ] **Step 2: 本物の Docker の試験を書く** — `softplc/all-in-one:ci` を `role = none`、`trace = on` で動かす一時的な `compose.yml` を作る。`test_live`（`live` になり値が動く）、`test_stop_and_start`（`docker compose stop` で `stopped`、`start` で5秒以内に `live`）、`test_killed_tool_leaves_nothing`（ツールを `SIGKILL` して5秒以内に、`docker compose top` に `softplc-watch` がない）、`test_crash_loop`（設定ファイルを壊して `restart` すると `crash_loop`）
-- [ ] **Step 3: CI に入れる** — `webtool` のジョブの Ubuntu で、Cのビルドのあと `SOFTPLC_BUILD_DIR="$PWD/build" pytest webtool -m plc`。`images` のジョブで `pytest webtool -m docker`
-- [ ] **Step 4: 文書を書く**
+- [x] **Step 2: 本物の Docker の試験を書く** — `softplc/all-in-one:ci` を `role = none`、`trace = on` で動かす一時的な `compose.yml` を作る。`test_live`（`live` になり値が動く）、`test_stop_and_start`（`docker compose stop` で `stopped`、`start` で5秒以内に `live`）、`test_killed_tool_leaves_nothing`（ツールを `SIGKILL` して5秒以内に、`docker compose top` に `softplc-watch` がない）、`test_crash_loop`（設定ファイルを壊して `restart` すると `crash_loop`）
+- [x] **Step 3: CI に入れる** — `webtool` のジョブの Ubuntu で、Cのビルドのあと `SOFTPLC_BUILD_DIR="$PWD/build" pytest webtool -m plc`。`images` のジョブで `pytest webtool -m docker`
+- [x] **Step 4: 文書を書く**
   - `webtool/README.md`: 何ができるか、起動のしかた、`plc-tool.toml` の書き方、つながらないときの表、同じPCからしか開けないこと。
   - `README.md` の「Watching a running PLC」から1段落で案内する。`docs/architecture.md` に図を1つ足す。
   - ADR 0012（今のADRと同じ見出しと英語）。決定: ツールはPLCの外、利用者のPCで動き、PLCの値を書かない。`softplc-watch` のJSONだけを約束とする。結果: Pythonが要る、PLCの再起動で記録が消える、認証がないので `127.0.0.1` だけ。
-- [ ] **Step 5: 全体を確かめる**
+- [x] **Step 5: 全体を確かめる**
 
 Run: `.venv/bin/ruff check webtool && .venv/bin/pytest webtool && SOFTPLC_BUILD_DIR="$PWD/build" .venv/bin/pytest webtool -m plc && ctest --test-dir build --output-on-failure && git diff origin/main --stat -- src include docker patches examples`
 Expected: すべて成功し、最後の `git diff` は何も出ない
 
-- [ ] **Step 6: コミットし、下書きPRを出す** — 番号をこの行に書く（PR #N）。Expected: CIがすべて成功。`webtool` のログに、速さの測定値が出ている
+- [x] **Step 6: コミットし、下書きPRを出す** — 番号をこの行に書く（PR #11）。Expected: CIがすべて成功。`webtool` のログに、速さの測定値が出ている
 
 ```bash
 git add webtool docs README.md tests .github
 git commit -m "Check the tool against a real PLC and document it"
 ```
+
+計画からの変更（Task 7）:
+
+- `softplc_toggle_fixture` は、`webtool/tests/toggle_program/toggle.c` があるときだけ作る。Dockerfile は `webtool/` を写さずに `tests/CMakeLists.txt` を使うため、無条件に書くと、イメージが作れなくなる。
+- `test_replay_matches_the_plc` は、周期1ミリ秒のPLCを5,000スキャンで自分から終わらせ、最後まで届いた行をすべて比べる。値の復元には、画面の `model.js` の `imageAt` をそのまま使う。届いた行は、偽の `docker` がファイルにも写す（この試験だけ）。
+- `test_real_stop` では、停止のスキャンの値を、画面に出た文字と、変化から復元した値の両方で比べる。画面は停止の行の値を出すため。
+- `test_tool_does_not_disturb_the_plc` では、`overruns` のほかに、進んだスキャンの数も比べる（98%以上）。スキャンとスキャンの間で失った時間は、`overruns` に数えられないため。
+- `test_live` で動くことを確かめる値は、スキャン番号と時刻にした。イメージに入っている見本のプログラムは、入力がないと値が変わらないため。
+- 速さの測定値は、`pytest` の最後の「measured」に出す。成功したときもログに残すため。
+- CI の `webtool` のジョブに15分、`images` のジョブに45分の時間切れを付けた。PLC本体は、試験に要る3つだけを作る。
+- `webtool/README.md` は日本語で書いた。このリポジトリの利用者向けの文書は英語だが、このツールの画面とエラーの文は日本語で、読む人も同じため。`README.md`、`docs/architecture.md`、ADR は英語のままにした。
 
 ---
 
@@ -649,16 +756,16 @@ signals = "generated/signals.json"
 | 起こすこと（パネルのアドレス） | 工程 | 原因 | 止まった瞬間に成立していない条件 |
 |---|---|---|---|
 | 搬送中に、仮想リモートI/Oを `kill` | 搬送 | リモートI/Oとの通信が切れた（これだけ） | リモートI/Oの接続 / 接続中 / 切断 |
-| 搬送中に、4をOFF | 搬送 | 非常停止解除がOFFになった | 非常停止解除 / ON / OFF |
-| 搬送中に、8をOFF | 搬送 | 安全ドアが開いた | 安全ドア閉 / ON / OFF |
-| 搬送中に、3をON | 搬送 | シリンダ上限と下限が同時にONになった | シリンダ上限と下限の同時ON / なし / あり |
+| 搬送中に、4をOFF | 搬送 | 非常停止解除がOFFになった | 非常停止解除 / ON / OFF、ストッパ位置検出 / ON / OFF |
+| 搬送中に、8をOFF | 搬送 | 安全ドアが開いた | 安全ドア閉 / ON / OFF、ストッパ位置検出 / ON / OFF |
+| 搬送中に、3をON | 搬送 | シリンダ上限と下限が同時にONになった | シリンダ上限と下限の同時ON / なし / あり、ストッパ位置検出 / ON / OFF |
 | 搬送の始めに、1をOFF | 搬送 | 工程が制限時間内に終わらなかった | ストッパ位置検出 / ON / OFF |
 | 搬送中に、3をOFF | 下降 | 同上 | シリンダ下限 / ON / OFF |
 | 保持中に、2をOFF | 上昇 | 同上 | シリンダ上限 / ON / OFF |
 | 上昇中に、1をON | 排出 | 同上 | ストッパ位置が空いている時間 / 0.5秒以上 / 0.00秒 |
 | 排出中に、2をOFF | 待機 | 同上 | シリンダ上限 / ON / OFF |
 
-  1行目（`kill`）は、復帰に時間がかかるので最後に行う。どの行も、上書きした信号の、停止時点の値（リプレイの登録モニタ）が表の向きと合うこと。搬送以外の成立していない条件が、ほかにもあれば、`softplc-watch --once` の `stop` の行と一致すること。1行目では、切断の間、ほかの条件の「今」が「不明」で、「入力の値は信用できない」と出ること。パネルは2点を同じスキャンに変えられないので、同時の原因の表示は Task 5 の `test_two_causes` に任せる。
+  1行目（`kill`）は、復帰に時間がかかるので最後に行う。どの行も、上書きした信号の、停止時点の値（リプレイの登録モニタ）が表の向きと合うこと。表にない成立していない条件が、ほかに出ないこと。1行目では、切断の間、ほかの条件の「今」が「不明」で、「入力の値は信用できない」と出ること。パネルは2点を同じスキャンに変えられないので、同時の原因の表示は Task 5 の `test_two_causes` に任せる。
 
 - [ ] **Step 4: 速さを測る試験を足す** — `latency.py` は、使っていない入力（アドレス79）をパネルで交互に切り替え、ツールの `/ws` に `%IX10.7` の変化が届くまでを、同じPCの時計で100回測る。間隔は0.45〜0.75秒でばらつかせる。パネル、通信、PLCの分も含むので、目標より厳しい測り方である。終わったら上書きを消す。`N 回 中央値 A ms 最大 B ms` を出し、最大が500を超えたら終了コード1。受け入れ試験からも呼び、3回までやり直す。OIPが動いていないと入力が届かないので、10秒待っても届かなければ「OIPを実行してください」と出して終了コード2
 - [ ] **Step 5: READMEを直す** — 「止まった理由を見る」の先頭を、画面を使う手順に変え、今のコマンドは「画面を使わずに見る」として残す。Homebrew の Python は `pip install` を直接できないので、専用の環境を作る形にする:

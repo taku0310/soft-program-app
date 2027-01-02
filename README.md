@@ -254,6 +254,12 @@ The instance defaults to `SOFTPLC_INSTANCE`, then to `default`.
   scan in it. [`softplc_watch.c`](src/app/softplc_watch.c) lists the line types
   and the other exit codes.
 
+To see in a browser why the PLC stopped, which condition was missing and what
+the signals did before, use the tool in [`webtool/`](webtool/README.md) (in
+Japanese). It runs on your own machine, reads the PLC in its container through
+`docker compose exec` and `softplc-watch`, and changes nothing in the PLC
+([ADR 0012](docs/adr/0012-the-tool-only-looks.md)).
+
 ### Reporting from a program
 
 A program can say which step it is in, what it is waiting for and why it

@@ -1,0 +1,35 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PLCツール</title>
+<link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/js/app.js"></script>
+</head>
+<body>
+<header class="title" id="window-title">PLCツール</header>
+<nav class="tool" id="modes" aria-label="モード"></nav>
+<div class="work">
+  <nav class="pane" aria-labelledby="tree-cap">
+    <div class="cap" id="tree-cap">プロジェクト</div>
+    <div class="body tree" id="tree"></div>
+  </nav>
+  <div class="mid">
+    <main class="pane">
+      <div class="tabs"><span id="tab"></span></div>
+      <div id="notices" role="status"></div>
+      <div class="body" id="center"></div>
+    </main>
+    <section class="pane" aria-labelledby="history-cap">
+      <div class="cap" id="history-cap">停止の履歴</div>
+      <div class="body" id="history-body"></div>
+    </section>
+  </div>
+  <section class="pane" id="right" aria-labelledby="watch-cap"></section>
+</div>
+<footer class="st" id="status"></footer>
+</body>
+</html>
